@@ -32,6 +32,7 @@ import splitties.views.dsl.constraintlayout.leftToRightOf
 import splitties.views.dsl.constraintlayout.rightOfParent
 import splitties.views.dsl.constraintlayout.rightToLeftOf
 import splitties.views.dsl.constraintlayout.topOfParent
+import splitties.views.dsl.constraintlayout.topToBottomOf
 import splitties.views.dsl.core.add
 import splitties.views.dsl.core.wrapContent
 import splitties.views.dsl.recyclerview.recyclerView
@@ -92,6 +93,8 @@ class ExpandedCandidateLayout(context: Context, theme: Theme) : ConstraintLayout
         isVerticalScrollBarEnabled = false
     }
 
+    val modeBar = CandidateModeBar(context, theme)
+
     val tabsContainer = constraintLayout()
 
     val scrollableTabs = recyclerView {
@@ -131,9 +134,14 @@ class ExpandedCandidateLayout(context: Context, theme: Theme) : ConstraintLayout
                 singleSideBorderDrawable(dp(1), theme.dividerColor, Gravity.LEFT, inset)
         }
 
-        add(tabsContainer, lParams {
-            matchConstraintPercentWidth = 0.15f
+        add(modeBar, lParams(height = dp(48)) {
             topOfParent()
+            leftOfParent()
+            rightOfParent()
+        })
+        add(tabsContainer, lParams {
+            matchConstraintPercentWidth = 0.17f
+            topToBottomOf(modeBar)
             leftOfParent()
             bottomOfParent()
         })
@@ -149,14 +157,14 @@ class ExpandedCandidateLayout(context: Context, theme: Theme) : ConstraintLayout
             })
         }
         add(recyclerView, lParams {
-            topOfParent()
+            topToBottomOf(modeBar)
             leftToRightOf(tabsContainer)
             rightToLeftOf(embeddedKeyboard)
             bottomOfParent()
         })
         add(embeddedKeyboard, lParams {
-            matchConstraintPercentWidth = 0.15f
-            topOfParent()
+            matchConstraintPercentWidth = 0.14f
+            topToBottomOf(modeBar)
             leftToRightOf(recyclerView)
             rightOfParent()
             bottomOfParent()

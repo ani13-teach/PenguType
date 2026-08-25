@@ -20,7 +20,7 @@ import org.fcitx.fcitx5.android.input.candidates.expanded.decoration.GridDecorat
 class GridExpandedCandidateWindow :
     BaseExpandedCandidateWindow<GridExpandedCandidateWindow>() {
 
-    private val gridSpanCount by lazy {
+    private val configuredGridSpanCount by lazy {
         AppPrefs.getInstance().keyboard.run {
             if (context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT)
                 expandedCandidateGridSpanCount
@@ -44,9 +44,17 @@ class GridExpandedCandidateWindow :
     }
 
     override val layoutManager by lazy {
-        GridLayoutManager(context, gridSpanCount).apply {
+        GridLayoutManager(context, configuredGridSpanCount).apply {
             spanSizeLookup = SpanHelper(adapter, this)
         }
+    }
+
+    override fun onPinyinPageChanged(enabled: Boolean) {
+        layoutManager.spanCount =
+            if (enabled && context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT)
+                5
+            else
+                configuredGridSpanCount
     }
 
     override fun onCreateCandidateLayout(): ExpandedCandidateLayout =

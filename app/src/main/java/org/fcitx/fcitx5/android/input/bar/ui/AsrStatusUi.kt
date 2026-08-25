@@ -84,4 +84,10 @@ class AsrStatusUi(override val ctx: Context, theme: Theme) : Ui {
         hint.setText(R.string.asr_tap_to_cancel)
         microphone.contentDescription = ctx.getString(R.string.asr_recognizing)
     }
+
+    fun showError(message: String) {
+        title.setText(R.string.asr_error)
+        hint.text = message
+        microphone.contentDescription = ctx.getString(R.string.asr_error)
+    }
 }

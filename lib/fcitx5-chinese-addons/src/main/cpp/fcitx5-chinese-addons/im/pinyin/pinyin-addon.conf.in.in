@@ -13,8 +13,7 @@ Configurable=True
 
 [Addon/OptionalDependencies]
 0=fullwidth:@PROJECT_VERSION@
-1=quickphrase
-2=cloudpinyin:@PROJECT_VERSION@
+1=cloudpinyin:@PROJECT_VERSION@
 3=notifications
 4=spell
 5=pinyinhelper:@PROJECT_VERSION@

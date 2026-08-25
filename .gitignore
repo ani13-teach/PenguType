@@ -1,6 +1,14 @@
 # Module :app
 # Installed data
-/app/src/main/assets/usr/
+/app/src/main/assets/usr/*
+!/app/src/main/assets/usr/share/
+/app/src/main/assets/usr/share/*
+!/app/src/main/assets/usr/share/fcitx5/
+/app/src/main/assets/usr/share/fcitx5/*
+!/app/src/main/assets/usr/share/fcitx5/pinyin/
+/app/src/main/assets/usr/share/fcitx5/pinyin/*
+!/app/src/main/assets/usr/share/fcitx5/pinyin/optical-module-customphrase
+!/app/src/main/assets/usr/share/fcitx5/pinyin/internet-hotwords-customphrase
 # Generated asset descriptor
 /app/src/main/assets/descriptor.json
 

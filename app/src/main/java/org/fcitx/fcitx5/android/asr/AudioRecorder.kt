@@ -13,6 +13,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlin.concurrent.thread
 
 /** Captures 16 kHz mono PCM16 audio, which is the input format recommended by MiMo ASR. */
@@ -80,15 +81,42 @@ class AudioRecorder(private val context: Context) {
         val pcm = output.toByteArray()
         output.reset()
         if (pcm.isEmpty()) return null
-        return RecordedAudio(WavEncoder.encodePcm16Mono(pcm, sampleRate), System.currentTimeMillis() - startedAtMs)
+
+        val wav = WavEncoder.encodePcm16Mono(pcm, sampleRate)
+        val file = File.createTempFile("mimo_asr_", ".wav", context.cacheDir)
+        return try {
+            file.writeBytes(wav)
+            RecordedAudio(file, System.currentTimeMillis() - startedAtMs)
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
+    }
+
+    /** Stops capture without encoding or writing audio. Used when the user cancels recording. */
+    fun discard() {
+        val active = recorder
+        recording = false
+        if (active != null) {
+            runCatching { active.stop() }
+            runCatching { worker?.join(1_000) }
+            runCatching { active.release() }
+        }
+        worker = null
+        recorder = null
+        output.reset()
     }
 
     fun cancel() {
-        stop()
+        discard()
     }
 }
 
-data class RecordedAudio(val wav: ByteArray, val durationMs: Long)
+data class RecordedAudio(val file: File, val durationMs: Long) {
+    fun delete() {
+        file.delete()
+    }
+}
 
 object WavEncoder {
     fun encodePcm16Mono(pcm: ByteArray, sampleRate: Int): ByteArray {

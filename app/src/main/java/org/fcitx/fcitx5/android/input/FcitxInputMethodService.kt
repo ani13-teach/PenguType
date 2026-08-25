@@ -428,6 +428,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         }
     }
 
+    fun performReturnAction() = handleReturnKey()
+
     private fun handleReturnKey() {
         currentInputEditorInfo.run {
             if (inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_NULL ||

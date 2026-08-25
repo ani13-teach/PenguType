@@ -12,19 +12,15 @@ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.input.FcitxInputMethodService
 import org.fcitx.fcitx5.android.input.broadcast.InputBroadcastReceiver
-import org.fcitx.fcitx5.android.input.clipboard.ClipboardWindow
 import org.fcitx.fcitx5.android.input.dependency.inputMethodService
 import org.fcitx.fcitx5.android.input.dependency.theme
 import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView
 import org.fcitx.fcitx5.android.input.wm.InputWindow
-import org.fcitx.fcitx5.android.input.wm.InputWindowManager
-import org.mechdancer.dependency.manager.must
 
 class TextEditingWindow : InputWindow.ExtendedInputWindow<TextEditingWindow>(),
     InputBroadcastReceiver {
 
     private val service: FcitxInputMethodService by manager.inputMethodService()
-    private val windowManager: InputWindowManager by manager.must()
     private val theme by manager.theme()
 
     private val hapticOnRepeat by AppPrefs.getInstance().keyboard.hapticOnRepeat
@@ -88,12 +84,13 @@ class TextEditingWindow : InputWindow.ExtendedInputWindow<TextEditingWindow>(),
                 userSelection = false
                 service.currentInputConnection?.performContextMenuAction(android.R.id.paste)
             }
+            enterButton.setOnClickListener {
+                userSelection = false
+                service.performReturnAction()
+            }
             backspaceButton.onClickWithRepeating {
                 userSelection = false
                 service.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
-            }
-            clipboardButton.setOnClickListener {
-                windowManager.attachWindow(ClipboardWindow())
             }
         }
     }
@@ -115,6 +112,4 @@ class TextEditingWindow : InputWindow.ExtendedInputWindow<TextEditingWindow>(),
     override val title by lazy {
         context.getString(R.string.text_editing)
     }
-
-    override fun onCreateBarExtension(): View = ui.extension
 }

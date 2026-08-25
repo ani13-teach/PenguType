@@ -6,7 +6,13 @@ package org.fcitx.fcitx5.android.asr
 
 import android.content.Context
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -27,7 +33,14 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class AsrException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class AsrException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+private class AsrNetworkException(message: String, cause: Throwable? = null) : AsrException(message, cause)
+
+private class AsrHttpException(
+    val code: Int,
+    message: String,
+) : AsrException(message)
 
 /** Dispatches recorded audio to the selected provider's pay-as-you-go API. */
 class AsrClient(private val context: Context) {
@@ -35,13 +48,44 @@ class AsrClient(private val context: Context) {
         val provider = AsrSettings.provider(context)
         val apiKey = AsrSettings.apiKey(context, provider)
             ?: throw AsrException("${provider.model} API Key is not configured")
-        return when (provider) {
-            AsrSettings.Provider.MiMo -> recognizeMiMo(audio, apiKey)
-            AsrSettings.Provider.Hunyuan -> recognizeHunyuan(audio, apiKey)
+        // Read and encode once so every retry uploads exactly the same recording.
+        val encodedAudio = withContext(Dispatchers.IO) {
+            if (!audio.file.isFile) throw AsrException("Recorded audio file is unavailable")
+            val wav = audio.file.readBytes()
+            if (wav.isEmpty()) throw AsrException("Recorded audio file is empty")
+            Base64.encodeToString(wav, Base64.NO_WRAP)
+        }
+
+        var retries = 0
+        while (true) {
+            try {
+                return when (provider) {
+                    AsrSettings.Provider.MiMo -> recognizeMiMo(encodedAudio, apiKey)
+                    AsrSettings.Provider.Hunyuan -> recognizeHunyuan(encodedAudio, apiKey)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: AsrNetworkException) {
+                retryOrThrow(error, retries)
+                retries++
+            } catch (error: AsrHttpException) {
+                if (!error.isRetryable()) throw error
+                retryOrThrow(error, retries)
+                retries++
+            }
         }
     }
 
-    private suspend fun recognizeMiMo(audio: RecordedAudio, apiKey: String): String {
+    private suspend fun retryOrThrow(error: AsrException, retries: Int) {
+        currentCoroutineContext().ensureActive()
+        if (retries >= maxRetries) throw error
+        delay(retryDelayMs * (retries + 1).toLong())
+    }
+
+    private fun AsrHttpException.isRetryable(): Boolean =
+        code == 408 || code == 425 || code == 429 || code in 500..504
+
+    private suspend fun recognizeMiMo(encodedAudio: String, apiKey: String): String {
         val provider = AsrSettings.Provider.MiMo
         val body = buildJsonObject {
             put("model", provider.model)
@@ -49,7 +93,7 @@ class AsrClient(private val context: Context) {
                 add(buildJsonObject {
                     put("role", "user")
                     put("content", buildJsonArray {
-                        add(inputAudio(audio, includeDataUri = true))
+                        add(inputAudio(encodedAudio, includeDataUri = true))
                     })
                 })
             })
@@ -62,11 +106,11 @@ class AsrClient(private val context: Context) {
             ?.trim().orEmpty().ifEmpty { throw AsrException("MiMo did not return recognition text") }
     }
 
-    private suspend fun recognizeHunyuan(audio: RecordedAudio, apiKey: String): String {
+    private suspend fun recognizeHunyuan(encodedAudio: String, apiKey: String): String {
         val provider = AsrSettings.Provider.Hunyuan
         val body = buildJsonObject {
             put("model", provider.model)
-            put("data", Base64.encodeToString(audio.wav, Base64.NO_WRAP))
+            put("data", encodedAudio)
             put("voice_encode_format", "wav")
         }.toString()
         val response = post(provider, apiKey, body, "Authorization", "Bearer ")
@@ -94,7 +138,7 @@ class AsrClient(private val context: Context) {
             override fun onFailure(call: Call, e: IOException) {
                 if (continuation.isActive) {
                     continuation.resumeWithException(
-                        AsrException("Unable to contact ${provider.model}", e)
+                        AsrNetworkException("Unable to contact ${provider.model}", e)
                     )
                 }
             }
@@ -102,18 +146,28 @@ class AsrClient(private val context: Context) {
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     try {
-                        val responseText = response.body.string()
                         if (!response.isSuccessful) {
-                            throw AsrException(
-                                "${provider.model} request failed (${response.code}): ${responseText.take(300)}"
+                            val errorText = runCatching { response.body.string() }.getOrDefault("")
+                            val detail = errorText.take(300).takeIf { it.isNotBlank() }
+                                ?.let { ": $it" }.orEmpty()
+                            throw AsrHttpException(
+                                response.code,
+                                "${provider.model} request failed (${response.code})$detail"
                             )
                         }
+                        val responseText = response.body.string()
                         if (continuation.isActive) continuation.resume(responseText)
                     } catch (error: Exception) {
                         if (continuation.isActive) {
                             continuation.resumeWithException(
-                                if (error is AsrException) error
-                                else AsrException("Unable to read ${provider.model} response", error)
+                                when (error) {
+                                    is AsrException -> error
+                                    is IOException -> AsrNetworkException(
+                                        "Unable to read ${provider.model} response",
+                                        error
+                                    )
+                                    else -> AsrException("Unable to read ${provider.model} response", error)
+                                }
                             )
                         }
                     }
@@ -122,11 +176,10 @@ class AsrClient(private val context: Context) {
         })
     }
 
-    private fun inputAudio(audio: RecordedAudio, includeDataUri: Boolean) = buildJsonObject {
+    private fun inputAudio(encodedAudio: String, includeDataUri: Boolean) = buildJsonObject {
         put("type", "input_audio")
         put("input_audio", buildJsonObject {
-            val encoded = Base64.encodeToString(audio.wav, Base64.NO_WRAP)
-            put("data", if (includeDataUri) "data:audio/wav;base64,$encoded" else encoded)
+            put("data", if (includeDataUri) "data:audio/wav;base64,$encodedAudio" else encodedAudio)
         })
     }
 
@@ -137,6 +190,8 @@ class AsrClient(private val context: Context) {
     companion object {
         private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
         private const val requestTimeoutSeconds = 45L
+        private const val maxRetries = 3
+        private const val retryDelayMs = 500L
         private val httpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(requestTimeoutSeconds, TimeUnit.SECONDS)

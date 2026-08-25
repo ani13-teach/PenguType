@@ -1,0 +1,120 @@
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/core/data/DataManager.kt b/app/src/main/java/org/fcitx/fcitx5/android/core/data/DataManager.kt
+index f134cc76..f92c1e57 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/core/data/DataManager.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/core/data/DataManager.kt
+@@ -9,6 +9,7 @@ import android.content.Intent
+ import android.content.pm.PackageManager
+ import android.content.res.AssetManager
+ import android.os.Build
++import android.util.AtomicFile
+ import kotlinx.serialization.encodeToString
+ import kotlinx.serialization.json.Json
+ import org.fcitx.fcitx5.android.BuildConfig
+@@ -19,6 +20,7 @@ import org.fcitx.fcitx5.android.utils.isJavaIdentifier
+ import org.xmlpull.v1.XmlPullParser
+ import timber.log.Timber
+ import java.io.File
++import java.security.MessageDigest
+ import java.util.concurrent.locks.ReentrantLock
+ import kotlin.concurrent.withLock
+ 
+@@ -262,6 +264,9 @@ object DataManager {
+                 }
+             }
+         }
++        runCatching { mergeOpticalModuleCustomPhraseDefaults() }
++            .onFailure { Timber.e(it, "Failed to merge optical-module custom phrases") }
++
+         // save the new hierarchy as the data descriptor to be used in the next run
+         destDescriptorFile.bufferedWriter().use {
+             it.write(serializeDataDescriptor(newHierarchy.downToDataDescriptor()))
+@@ -282,6 +287,76 @@ object DataManager {
+         Timber.d("Synced")
+     }
+ 
++    private fun mergeOpticalModuleCustomPhraseDefaults() {
++        val template = dataDir.resolve(OPTICAL_MODULE_CUSTOM_PHRASE_TEMPLATE)
++        if (!template.isFile) return
++
++        val templateBytes = template.readBytes()
++        val templateHash = MessageDigest.getInstance("SHA-256")
++            .digest(templateBytes)
++            .joinToString("") { byte ->
++                (byte.toInt() and 0xff).toString(16).padStart(2, '0')
++            }
++        val marker = dataDir.resolve(OPTICAL_MODULE_CUSTOM_PHRASE_MARKER)
++        val markerLines = marker.runCatching { readLines() }.getOrDefault(emptyList())
++        val customPhrase = dataDir.resolve(PINYIN_CUSTOM_PHRASE)
++        if (customPhrase.exists() && markerLines.firstOrNull() == templateHash) return
++
++        val templateEntries = templateBytes.decodeToString().lineSequence()
++            .filter { customPhraseValue(it) != null }
++            .toList()
++        val previousDefaults = markerLines.drop(1).toSet()
++        customPhrase.parentFile?.mkdirs()
++        if (!customPhrase.exists()) {
++            replaceAtomically(customPhrase, templateBytes)
++        } else {
++            val existing = customPhrase.readText()
++            val existingValues = existing.lineSequence()
++                .mapNotNull(::customPhraseValue)
++                .toMutableSet()
++            val additions = templateEntries.filter { line ->
++                if (line in previousDefaults) return@filter false
++                val value = customPhraseValue(line) ?: return@filter false
++                existingValues.add(value)
++            }
++            if (additions.isNotEmpty()) {
++                val merged = buildString {
++                    append(existing.trimEnd())
++                    append("\n\n# 光模块行业热词库（自动合并）\n")
++                    append(additions.joinToString("\n"))
++                    append('\n')
++                }
++                replaceAtomically(customPhrase, merged.encodeToByteArray())
++            }
++        }
++        val markerContent = buildString {
++            append(templateHash)
++            append('\n')
++            append(templateEntries.joinToString("\n"))
++            append('\n')
++        }
++        replaceAtomically(marker, markerContent.encodeToByteArray())
++    }
++
++    private fun customPhraseValue(line: String): String? {
++        val trimmed = line.trim()
++        if (trimmed.isEmpty() || trimmed.startsWith('#') || trimmed.startsWith(';')) return null
++        val separator = trimmed.indexOf('=')
++        return trimmed.substring(separator + 1).takeIf { separator > 0 && it.isNotEmpty() }
++    }
++
++    private fun replaceAtomically(target: File, content: ByteArray) {
++        val atomicFile = AtomicFile(target)
++        val output = atomicFile.startWrite()
++        try {
++            output.write(content)
++            atomicFile.finishWrite(output)
++        } catch (e: Exception) {
++            atomicFile.failWrite(output)
++            throw e
++        }
++    }
++
+     private fun removePath(path: String) =
+         FileUtil.removeFile(dataDir.resolve(path))
+ 
+@@ -297,6 +372,12 @@ object DataManager {
+         }
+     }
+ 
++    private const val OPTICAL_MODULE_CUSTOM_PHRASE_TEMPLATE =
++        "usr/share/fcitx5/pinyin/optical-module-customphrase"
++    private const val PINYIN_CUSTOM_PHRASE = "usr/share/fcitx5/pinyin/customphrase"
++    private const val OPTICAL_MODULE_CUSTOM_PHRASE_MARKER =
++        "optical-module-customphrase.sha256"
++
+     fun deleteAndSync() {
+         lock.withLock {
+             dataDir.resolve(BuildConfig.DATA_DESCRIPTOR_NAME).delete()

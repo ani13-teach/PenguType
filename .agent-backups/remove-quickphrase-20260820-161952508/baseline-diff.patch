@@ -1,0 +1,66 @@
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CommonKeyActionListener.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CommonKeyActionListener.kt
+index 69150504..6bd222bd 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CommonKeyActionListener.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CommonKeyActionListener.kt
+@@ -30,7 +30,6 @@ import org.fcitx.fcitx5.android.input.keyboard.KeyAction.FcitxKeyAction
+ import org.fcitx.fcitx5.android.input.keyboard.KeyAction.LangSwitchAction
+ import org.fcitx.fcitx5.android.input.keyboard.KeyAction.MoveSelectionAction
+ import org.fcitx.fcitx5.android.input.keyboard.KeyAction.PickerSwitchAction
+-import org.fcitx.fcitx5.android.input.keyboard.KeyAction.QuickPhraseAction
+ import org.fcitx.fcitx5.android.input.keyboard.KeyAction.ShowInputMethodPickerAction
+ import org.fcitx.fcitx5.android.input.keyboard.KeyAction.SymAction
+ import org.fcitx.fcitx5.android.input.keyboard.KeyAction.UnicodeAction
+@@ -101,10 +100,6 @@ class CommonKeyActionListener :
+                     commitAndReset()
+                     service.lifecycleScope.launch { service.commitText(action.text) }
+                 }
+-                is QuickPhraseAction -> service.postFcitxJob {
+-                    commitAndReset()
+-                    triggerQuickPhrase()
+-                }
+                 is UnicodeAction -> service.postFcitxJob {
+                     commitAndReset()
+                     triggerUnicode()
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyDefPreset.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyDefPreset.kt
+index e41e6bf2..e6f5cd22 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyDefPreset.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyDefPreset.kt
+@@ -177,11 +177,6 @@ class CommaKey(
+                     R.drawable.ic_baseline_tag_faces_24,
+                     KeyAction.PickerSwitchAction()
+                 ),
+-                Popup.Menu.Item(
+-                    "QuickPhrase",
+-                    R.drawable.ic_baseline_format_quote_24,
+-                    KeyAction.QuickPhraseAction
+-                ),
+                 Popup.Menu.Item(
+                     "Unicode",
+                     R.drawable.ic_logo_unicode,
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/PreferenceScreenFactory.kt b/app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/PreferenceScreenFactory.kt
+index b0097ad8..b11b3a3b 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/PreferenceScreenFactory.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/PreferenceScreenFactory.kt
+@@ -87,6 +87,10 @@ object PreferenceScreenFactory {
+             return
+         }
+ 
++        if (descriptor is ConfigExternal && descriptor.knownType == ConfigExternal.ETy.QuickPhrase) {
++            return
++        }
++
+         fun stubPreference() = Preference(context).apply {
+             summary =
+                 "${context.getString(R.string.unimplemented_type)} '${ConfigType.pretty(descriptor.ty)}'"
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/addon/AddonListFragment.kt b/app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/addon/AddonListFragment.kt
+index 115b982e..ec30be05 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/addon/AddonListFragment.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/addon/AddonListFragment.kt
+@@ -96,6 +96,7 @@ class AddonListFragment : ProgressFragment(), OnItemChangedListener<AddonInfo> {
+         ui = requireContext().CheckBoxListUi(
+             initialEntries = fcitx.runOnReady {
+                 addons()
++                    .filterNot { it.uniqueName == "quickphrase" }
+                     .sortedBy { it.uniqueName }
+                     .onEach { addonDisplayNames[it.uniqueName] = it.displayName }
+             },

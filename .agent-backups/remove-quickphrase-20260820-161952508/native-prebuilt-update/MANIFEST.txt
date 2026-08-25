@@ -1,0 +1,4 @@
+source=C:\Users\WJZN\Desktop\Fcitx5_MiMo_ASR_输入法完整交付包\fcitx5-android-mimo-asr-source\app\src\main\jniLibs\arm64-v8a\libnative-lib.so
+backup=C:\Users\WJZN\Desktop\Fcitx5_MiMo_ASR_输入法完整交付包\fcitx5-android-mimo-asr-source\.agent-backups\remove-quickphrase-20260820-161952508\native-prebuilt-update\libnative-lib.so.before
+new=C:\Users\WJZN\fcitx-quickphrase-apk-verify\libnative-lib-native-stripped.so
+reason=Replace stale prebuilt native bridge after full native QuickPhrase removal

@@ -1,0 +1,5 @@
+ .../fcitx/fcitx5/android/input/keyboard/CommonKeyActionListener.kt   | 5 -----
+ .../java/org/fcitx/fcitx5/android/input/keyboard/KeyDefPreset.kt     | 5 -----
+ .../fcitx/fcitx5/android/ui/main/settings/PreferenceScreenFactory.kt | 4 ++++
+ .../fcitx/fcitx5/android/ui/main/settings/addon/AddonListFragment.kt | 1 +
+ 4 files changed, 5 insertions(+), 10 deletions(-)

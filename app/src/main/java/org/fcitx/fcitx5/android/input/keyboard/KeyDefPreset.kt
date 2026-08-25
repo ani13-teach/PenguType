@@ -142,18 +142,6 @@ class BackspaceKey(
     )
 )
 
-class QuickPhraseKey : KeyDef(
-    Appearance.Image(
-        src = R.drawable.ic_baseline_format_quote_24,
-        variant = Variant.Alternative,
-        viewId = R.id.button_quickphrase
-    ),
-    setOf(
-        Behavior.Press(KeyAction.QuickPhraseAction),
-        Behavior.LongPress(KeyAction.UnicodeAction)
-    )
-)
-
 class CommaKey(
     percentWidth: Float,
     variant: Variant,
@@ -176,11 +164,6 @@ class CommaKey(
                     "Emoji",
                     R.drawable.ic_baseline_tag_faces_24,
                     KeyAction.PickerSwitchAction()
-                ),
-                Popup.Menu.Item(
-                    "QuickPhrase",
-                    R.drawable.ic_baseline_format_quote_24,
-                    KeyAction.QuickPhraseAction
                 ),
                 Popup.Menu.Item(
                     "Unicode",

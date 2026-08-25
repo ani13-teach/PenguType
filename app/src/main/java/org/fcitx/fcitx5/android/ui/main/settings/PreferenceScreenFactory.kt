@@ -87,6 +87,10 @@ object PreferenceScreenFactory {
             return
         }
 
+        if (descriptor is ConfigExternal && descriptor.knownType == ConfigExternal.ETy.QuickPhrase) {
+            return
+        }
+
         fun stubPreference() = Preference(context).apply {
             summary =
                 "${context.getString(R.string.unimplemented_type)} '${ConfigType.pretty(descriptor.ty)}'"
@@ -111,12 +115,6 @@ object PreferenceScreenFactory {
         fun punctuationEditor(title: String, lang: String?) = Preference(context).apply {
             setOnPreferenceClickListener {
                 navigate(SettingsRoute.Punctuation(title, lang))
-            }
-        }
-
-        fun quickPhraseEditor() = Preference(context).apply {
-            setOnPreferenceClickListener {
-                navigate(SettingsRoute.QuickPhraseList)
             }
         }
 
@@ -212,7 +210,6 @@ object PreferenceScreenFactory {
                     // fcitx://config/addon/punctuation/punctuationmap/zh_CN
                     descriptor.uri?.substringAfterLast('/')
                 )
-                ConfigExternal.ETy.QuickPhrase -> quickPhraseEditor()
                 ConfigExternal.ETy.Chttrans -> addonConfigPreference("chttrans")
                 ConfigExternal.ETy.TableGlobal -> addonConfigPreference("table")
                 ConfigExternal.ETy.AndroidTable -> tableInputMethod()

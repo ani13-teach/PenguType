@@ -40,6 +40,10 @@ android {
 
     buildTypes {
         release {
+            // R8 currently strips input-view wiring that is resolved dynamically at runtime.
+            // Keep the signed release variant unminified until complete keep rules are available.
+            isMinifyEnabled = false
+            isShrinkResources = false
             resValue("mipmap", "app_icon", "@mipmap/ic_launcher")
             resValue("mipmap", "app_icon_round", "@mipmap/ic_launcher_round")
             resValue("string", "app_name", "@string/app_name_release")
@@ -65,10 +69,17 @@ fcitxComponent {
         "libime",
         "fcitx5-chinese-addons"
     )
-    // exclude (delete immediately after install) tables that nobody would use
-    excludeFiles = listOf("cangjie", "erbi", "qxm", "wanfeng").map {
+    // exclude (delete immediately after install) tables and the removed quickphrase module
+    excludeFiles = listOf(
+        "cangjie", "erbi", "qxm", "wanfeng"
+    ).map {
         "usr/share/fcitx5/inputmethod/$it.conf"
-    }
+    } + listOf(
+        "usr/share/fcitx5/addon/quickphrase.conf",
+        "usr/share/fcitx5/data/quickphrase.d/emoji-eac.mb",
+        "usr/share/fcitx5/data/quickphrase.d/emoji.mb",
+        "usr/share/fcitx5/data/quickphrase.d/latex.mb"
+    )
     installPrebuiltAssets = true
 }
 

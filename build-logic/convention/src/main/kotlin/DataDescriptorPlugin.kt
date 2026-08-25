@@ -153,7 +153,14 @@ class DataDescriptorPlugin : Plugin<Project> {
                     map[p.path] = ""
                 }
             }
-            serialize(map.toSortedMap(), symlinks.get())
+            // Android's asset packager drops files and directories whose path component
+            // starts with '.', so never advertise those paths in the runtime descriptor.
+            // Keeping them in descriptor.json makes DataManager.sync() fail on a clean
+            // install with FileNotFoundException even though the source tree contains them.
+            val packagedFiles = map.filterKeys { key ->
+                key.split('/', '\\').none { it.startsWith('.') }
+            }
+            serialize(packagedFiles.toSortedMap(), symlinks.get())
         }
     }
 }

@@ -50,7 +50,6 @@ import org.fcitx.fcitx5.android.input.bar.ui.IdleUi
 import org.fcitx.fcitx5.android.input.bar.ui.TitleUi
 import org.fcitx.fcitx5.android.input.bar.ui.ToolButton
 import org.fcitx.fcitx5.android.input.broadcast.InputBroadcastReceiver
-import org.fcitx.fcitx5.android.input.candidates.expanded.ExpandedCandidateStyle
 import org.fcitx.fcitx5.android.input.candidates.expanded.window.FlexboxExpandedCandidateWindow
 import org.fcitx.fcitx5.android.input.candidates.expanded.window.GridExpandedCandidateWindow
 import org.fcitx.fcitx5.android.input.candidates.horizontal.HorizontalCandidateComponent
@@ -102,7 +101,6 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     private val clipboardSuggestion = prefs.clipboard.clipboardSuggestion
     private val clipboardItemTimeout = prefs.clipboard.clipboardItemTimeout
     private val clipboardMaskSensitive by prefs.clipboard.clipboardMaskSensitive
-    private val expandedCandidateStyle by prefs.keyboard.expandedCandidateStyle
     private val expandToolbarByDefault by prefs.keyboard.expandToolbarByDefault
     private val toolbarNumRowOnPassword by prefs.keyboard.toolbarNumRowOnPassword
     private val showVoiceInputButton by prefs.keyboard.showVoiceInputButton
@@ -383,12 +381,9 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
     // set expand candidate button to create expand candidate
     private fun setExpandButtonToAttach() {
         candidateUi.expandButton.setOnClickListener {
-            windowManager.attachWindow(
-                when (expandedCandidateStyle) {
-                    ExpandedCandidateStyle.Grid -> GridExpandedCandidateWindow()
-                    ExpandedCandidateStyle.Flexbox -> FlexboxExpandedCandidateWindow()
-                }
-            )
+            // This custom page is designed as a continuous five-column grid.
+            // Do not let the generic Flexbox preference split it into uneven columns.
+            windowManager.attachWindow(GridExpandedCandidateWindow())
         }
         candidateUi.expandButton.setIcon(R.drawable.ic_baseline_expand_more_24)
         candidateUi.expandButton.contentDescription = context.getString(R.string.expand_candidates_list)
@@ -418,7 +413,11 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
                 asrStatusUi.showRecognizing()
                 showAsrStatus()
             }
-            AsrSessionController.State.Idle, is AsrSessionController.State.Error -> {
+            is AsrSessionController.State.Error -> {
+                asrStatusUi.showError(state.message)
+                showAsrStatus()
+            }
+            AsrSessionController.State.Idle -> {
                 isAsrStatusVisible = false
                 switchUiByState(barStateMachine.currentState)
             }
@@ -500,6 +499,12 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
 
     override fun onWindowAttached(window: InputWindow) {
         when (window) {
+            is GridExpandedCandidateWindow, is FlexboxExpandedCandidateWindow -> {
+                titleUi.setReturnButtonOnClickListener {
+                    windowManager.attachWindow(KeyboardWindow)
+                }
+                barStateMachine.push(ExtendedWindowAttached)
+            }
             is InputWindow.ExtendedInputWindow<*> -> {
                 titleUi.setTitle(window.title)
                 window.onCreateBarExtension()?.let { titleUi.addExtension(it, window.showTitle) }

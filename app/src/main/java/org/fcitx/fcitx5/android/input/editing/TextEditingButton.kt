@@ -10,7 +10,10 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
+import android.util.TypedValue
+import android.view.Gravity
 import androidx.annotation.DrawableRes
+import androidx.core.widget.TextViewCompat
 import org.fcitx.fcitx5.android.data.theme.Theme
 import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView
 import org.fcitx.fcitx5.android.input.keyboard.shadowedKeyBackgroundDrawable
@@ -22,6 +25,7 @@ import splitties.dimensions.dp
 import splitties.views.dsl.core.add
 import splitties.views.dsl.core.imageView
 import splitties.views.dsl.core.lParams
+import splitties.views.dsl.core.matchParent
 import splitties.views.dsl.core.textView
 import splitties.views.dsl.core.wrapContent
 import splitties.views.gravityCenter
@@ -78,6 +82,7 @@ class TextEditingButton(
         isClickable = false
         isFocusable = false
         background = null
+        gravity = Gravity.CENTER
         setTextColor(if (altStyle) theme.altKeyTextColor else theme.keyTextColor)
     }
 
@@ -89,8 +94,16 @@ class TextEditingButton(
 
     fun setText(id: Int) {
         textView.setText(id)
+        textView.isSingleLine = true
+        TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+            textView,
+            9,
+            14,
+            1,
+            TypedValue.COMPLEX_UNIT_SP
+        )
         removeView(imageView)
-        add(textView, lParams(wrapContent, wrapContent, gravityCenter))
+        add(textView, lParams(matchParent, matchParent, gravityCenter))
     }
 
     fun setIcon(@DrawableRes icon: Int) {

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.AssetManager
 import android.os.Build
+import android.util.AtomicFile
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.fcitx.fcitx5.android.BuildConfig
@@ -19,6 +20,7 @@ import org.fcitx.fcitx5.android.utils.isJavaIdentifier
 import org.xmlpull.v1.XmlPullParser
 import timber.log.Timber
 import java.io.File
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -262,6 +264,8 @@ object DataManager {
                 }
             }
         }
+        mergeCustomPhraseDefaults()
+
         // save the new hierarchy as the data descriptor to be used in the next run
         destDescriptorFile.bufferedWriter().use {
             it.write(serializeDataDescriptor(newHierarchy.downToDataDescriptor()))
@@ -282,6 +286,62 @@ object DataManager {
         Timber.d("Synced")
     }
 
+    private fun mergeCustomPhraseDefaults() {
+        val customPhrase = dataDir.resolve(PINYIN_CUSTOM_PHRASE)
+        CUSTOM_PHRASE_TEMPLATES.forEach { templateSpec ->
+            runCatching {
+                val template = dataDir.resolve(templateSpec.templatePath)
+                if (!template.isFile) {
+                    Timber.w("Custom phrase template not found: '${templateSpec.templatePath}'")
+                    return@runCatching
+                }
+
+                val existingCustomPhrase = customPhrase
+                    .takeIf { it.isFile }
+                    ?.readBytes()
+                val marker = dataDir.resolve(templateSpec.markerPath)
+                val previousMarker = marker
+                    .takeIf { it.isFile }
+                    ?.readBytes()
+                val result = CustomPhraseDefaultsMerger.merge(
+                    templateBytes = template.readBytes(),
+                    existingCustomPhraseBytes = existingCustomPhrase,
+                    previousMarkerBytes = previousMarker,
+                    sectionName = templateSpec.sectionName,
+                )
+
+                if (result.shouldWriteCustomPhrase) {
+                    customPhrase.parentFile?.mkdirs()
+                    replaceAtomically(customPhrase, result.mergedCustomPhraseBytes)
+                }
+                if (result.shouldWriteMarker) {
+                    marker.parentFile?.mkdirs()
+                    replaceAtomically(
+                        marker,
+                        result.markerContent.toByteArray(StandardCharsets.UTF_8),
+                    )
+                }
+            }.onFailure {
+                Timber.e(
+                    it,
+                    "Failed to merge custom phrase template '${templateSpec.templatePath}'",
+                )
+            }
+        }
+    }
+
+    private fun replaceAtomically(target: File, content: ByteArray) {
+        val atomicFile = AtomicFile(target)
+        val output = atomicFile.startWrite()
+        try {
+            output.write(content)
+            atomicFile.finishWrite(output)
+        } catch (e: Exception) {
+            atomicFile.failWrite(output)
+            throw e
+        }
+    }
+
     private fun removePath(path: String) =
         FileUtil.removeFile(dataDir.resolve(path))
 
@@ -296,6 +356,27 @@ object DataManager {
                 .use { o -> i.copyTo(o) }
         }
     }
+
+    private data class CustomPhraseTemplate(
+        val templatePath: String,
+        val markerPath: String,
+        val sectionName: String,
+    )
+
+    private val CUSTOM_PHRASE_TEMPLATES = listOf(
+        CustomPhraseTemplate(
+            templatePath = "usr/share/fcitx5/pinyin/optical-module-customphrase",
+            markerPath = "optical-module-customphrase.sha256",
+            sectionName = "光模块行业热词库",
+        ),
+        CustomPhraseTemplate(
+            templatePath = "usr/share/fcitx5/pinyin/internet-hotwords-customphrase",
+            markerPath = "internet-hotwords-customphrase.sha256",
+            sectionName = "网络热词库",
+        ),
+    )
+
+    private const val PINYIN_CUSTOM_PHRASE = "usr/share/fcitx5/pinyin/customphrase"
 
     fun deleteAndSync() {
         lock.withLock {

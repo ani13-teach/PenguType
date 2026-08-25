@@ -96,6 +96,7 @@ class AddonListFragment : ProgressFragment(), OnItemChangedListener<AddonInfo> {
         ui = requireContext().CheckBoxListUi(
             initialEntries = fcitx.runOnReady {
                 addons()
+                    .filterNot { it.uniqueName == "quickphrase" }
                     .sortedBy { it.uniqueName }
                     .onEach { addonDisplayNames[it.uniqueName] = it.displayName }
             },

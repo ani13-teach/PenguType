@@ -11,6 +11,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Coordinates one press-and-hold recognition session for the selected ASR provider. */
@@ -31,6 +32,9 @@ class AsrSessionController(
     private val recorder = AudioRecorder(context)
     private val client = AsrClient(context)
     private var recognitionJob: Job? = null
+    private var errorResetJob: Job? = null
+    private var currentAudio: RecordedAudio? = null
+    private var recognitionGeneration = 0L
 
     var state: State = State.Idle
         private set
@@ -42,6 +46,8 @@ class AsrSessionController(
             return StartResult.PermissionMissing
         }
         if (state !is State.Idle && state !is State.Error) return StartResult.Busy
+        errorResetJob?.cancel()
+        errorResetJob = null
         return try {
             AsrForegroundService.start(context)
             recorder.start()
@@ -56,46 +62,91 @@ class AsrSessionController(
 
     fun finish() {
         if (state !is State.Recording) return
-        val audio = recorder.stop()
+        val audio = try {
+            recorder.stop()
+        } catch (error: Exception) {
+            AsrForegroundService.stop(context)
+            fail(error.message ?: "Unable to save recording")
+            return
+        }
         AsrForegroundService.stop(context)
         if (audio == null || audio.durationMs < minimumDurationMs) {
+            audio?.delete()
             fail("Recording is too short")
             return
         }
-        updateState(State.Recognizing)
+
+        // Keep one immutable local WAV for all retries; the completion handler deletes it even
+        // when the parent scope is already cancelled and the coroutine body never starts.
         recognitionJob?.cancel()
-        recognitionJob = scope.launch {
+        val generation = ++recognitionGeneration
+        currentAudio = audio
+        try {
+            updateState(State.Recognizing)
+        } catch (error: Exception) {
+            currentAudio = null
+            audio.delete()
+            state = State.Idle
+            runCatching { onStateChanged(State.Idle) }
+            onError(error.message ?: "Unable to start speech recognition")
+            return
+        }
+
+        val job = scope.launch {
             val requestStartedAt = System.currentTimeMillis()
             try {
                 val text = client.recognize(audio)
+                if (generation != recognitionGeneration) return@launch
                 val requestDuration = System.currentTimeMillis() - requestStartedAt
                 onResult(text, audio.durationMs, requestDuration)
                 updateState(State.Idle)
             } catch (_: CancellationException) {
                 // User cancelled recognition; cancel() has already restored the idle state.
             } catch (error: Exception) {
-                fail(error.message ?: "Speech recognition failed")
-            } finally {
-                recognitionJob = null
+                if (generation == recognitionGeneration) {
+                    fail(error.message ?: "Speech recognition failed")
+                }
             }
+        }
+        recognitionJob = job
+        job.invokeOnCompletion {
+            audio.delete()
+            if (currentAudio === audio) currentAudio = null
+            if (recognitionJob === job) recognitionJob = null
         }
     }
 
     fun cancel() {
+        recognitionGeneration++
+        errorResetJob?.cancel()
+        errorResetJob = null
         if (state is State.Recording) {
             recorder.cancel()
             AsrForegroundService.stop(context)
         }
-        recognitionJob?.cancel()
+        val job = recognitionJob
         recognitionJob = null
+        job?.cancel()
+        currentAudio?.delete()
+        currentAudio = null
         updateState(State.Idle)
     }
 
     private fun fail(message: String) {
-        // Always leave the controller idle after an error so the next tap can start a new session.
-        updateState(State.Error(message))
+        // Keep the final error visible inside the keyboard because some Android variants suppress
+        // Toasts from background IMEs. Retry attempts never call this method.
+        errorResetJob?.cancel()
+        val errorState = State.Error(message)
+        updateState(errorState)
         onError(message)
-        updateState(State.Idle)
+        val job = scope.launch {
+            delay(errorDisplayMs)
+            if (state === errorState) updateState(State.Idle)
+        }
+        errorResetJob = job
+        job.invokeOnCompletion {
+            if (errorResetJob === job) errorResetJob = null
+        }
     }
 
     private fun updateState(next: State) {
@@ -107,5 +158,6 @@ class AsrSessionController(
 
     companion object {
         private const val minimumDurationMs = 250L
+        private const val errorDisplayMs = 3_000L
     }
 }

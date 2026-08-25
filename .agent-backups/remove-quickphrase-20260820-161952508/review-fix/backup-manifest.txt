@@ -1,0 +1,4 @@
+Backup root: .agent-backups/remove-quickphrase-20260820-161952508/review-fix
+Backed up before review-fix edits:
+app/src/main/java/org/fcitx/fcitx5/android/data/prefs/AppPrefs.kt
+app/src/main/java/org/fcitx/fcitx5/android/core/Fcitx.kt

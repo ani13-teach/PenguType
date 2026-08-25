@@ -1,0 +1,57 @@
+ M .gitignore
+ M app/build.gradle.kts
+ M app/src/main/cpp/CMakeLists.txt
+ M app/src/main/cpp/androidkeyboard/androidkeyboard.conf.in.in
+ M app/src/main/cpp/native-lib.cpp
+ M app/src/main/java/org/fcitx/fcitx5/android/FcitxRemoteService.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/asr/AsrClient.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/asr/AsrSessionController.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/asr/AudioRecorder.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/core/AddonSubconfig.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/core/Fcitx.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/core/FcitxAPI.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/core/data/DataManager.kt
+ D app/src/main/java/org/fcitx/fcitx5/android/data/quickphrase/BuiltinQuickPhrase.kt
+ D app/src/main/java/org/fcitx/fcitx5/android/data/quickphrase/CustomQuickPhrase.kt
+ D app/src/main/java/org/fcitx/fcitx5/android/data/quickphrase/QuickPhrase.kt
+ D app/src/main/java/org/fcitx/fcitx5/android/data/quickphrase/QuickPhraseData.kt
+ D app/src/main/java/org/fcitx/fcitx5/android/data/quickphrase/QuickPhraseEntry.kt
+ D app/src/main/java/org/fcitx/fcitx5/android/data/quickphrase/QuickPhraseManager.kt
+ D app/src/main/java/org/fcitx/fcitx5/android/data/quickphrase/QuickPhraseSerializer.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/input/bar/KawaiiBarComponent.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/AsrStatusUi.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/ExpandedCandidateLayout.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/window/BaseExpandedCandidateWindow.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/window/GridExpandedCandidateWindow.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CommonKeyActionListener.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyAction.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyDefPreset.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/TextKeyboard.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/PreferenceScreenFactory.kt
+ D app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/QuickPhraseEditFragment.kt
+ D app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/QuickPhraseListFragment.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/SettingsRoute.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/addon/AddonListFragment.kt
+ M app/src/main/jniLibs/arm64-v8a/libnative-lib.so
+ D app/src/main/jniLibs/arm64-v8a/libquickphrase.so
+ D app/src/main/res/drawable/ic_baseline_format_quote_24.xml
+ M app/src/main/res/values-de/strings.xml
+ M app/src/main/res/values-es/strings.xml
+ M app/src/main/res/values-ja/strings.xml
+ M app/src/main/res/values-ko/strings.xml
+ M app/src/main/res/values-ru/strings.xml
+ M app/src/main/res/values-zh-rCN/strings.xml
+ M app/src/main/res/values-zh-rTW/strings.xml
+ M app/src/main/res/values/keyboard_26_ids.xml
+ M app/src/main/res/values/strings.xml
+ M build-logic/convention/src/main/kotlin/DataDescriptorPlugin.kt
+ M lib/common/src/main/aidl/org/fcitx/fcitx5/android/common/ipc/IFcitxRemoteService.aidl
+ M lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons/im/pinyin/pinyin-addon.conf.in.in
+?? .agent-backups/
+?? app/src/main/assets/usr/
+?? app/src/main/java/org/fcitx/fcitx5/android/core/data/CustomPhraseDefaultsMerger.kt
+?? app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/CandidateModeBar.kt
+?? app/src/test/java/org/fcitx/fcitx5/android/core/
+?? app/src/test/java/org/fcitx/fcitx5/android/data/
+?? docs/
+?? nul

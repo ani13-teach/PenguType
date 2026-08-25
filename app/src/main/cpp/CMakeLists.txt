@@ -51,7 +51,6 @@ target_link_libraries(native-lib
         Fcitx5::Utils
         Fcitx5::Config
         Fcitx5::Core
-        Fcitx5::Module::QuickPhrase
         Fcitx5::Module::Unicode
         Fcitx5::Module::Clipboard
         Boost::headers
@@ -66,7 +65,6 @@ add_custom_target(copy-fcitx5-modules
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
         $<TARGET_PROPERTY:fcitx5::clipboard,IMPORTED_LOCATION>
         $<TARGET_PROPERTY:fcitx5::imselector,IMPORTED_LOCATION>
-        $<TARGET_PROPERTY:fcitx5::quickphrase,IMPORTED_LOCATION>
         $<TARGET_PROPERTY:fcitx5::spell,IMPORTED_LOCATION>
         $<TARGET_PROPERTY:fcitx5::unicode,IMPORTED_LOCATION>
         $<TARGET_PROPERTY:fcitx5-lua::luaaddonloader,IMPORTED_LOCATION>

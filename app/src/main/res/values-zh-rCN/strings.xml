@@ -92,14 +92,9 @@
     <string name="edited_x">已编辑 %1$s</string>
     <string name="invalid_value">无效的值</string>
     <string name="keyboard_long_press_delay">长按延迟</string>
-    <string name="quickphrase_editor">快速输入编辑器</string>
-    <string name="quickphrase_already_exists">快速输入已存在</string>
-    <string name="invalid_quickphrase">快速输入格式无效</string>
     <string name="create_new">新建</string>
     <string name="name">名称</string>
     <string name="reset">重置</string>
-    <string name="quickphrase_keyword">关键词</string>
-    <string name="quickphrase_phrase">短语</string>
     <string name="reload_config">重载配置</string>
     <string name="input_method_options">输入法设置</string>
     <string name="theme">主题</string>
@@ -129,8 +124,6 @@
     <string name="import_from_file">导入文件…</string>
     <string name="duplicate_builtin_theme">复制内置主题…</string>
     <string name="exception_logcat_created">Logcat 进程已创建</string>
-    <string name="exception_quickphrase_parse">无法解析快速输入条目： %1$s</string>
-    <string name="exception_quickphrase_filename">文件 %1$s 的拓展名不是快速输入</string>
     <string name="exception_theme_filename">文件 %1$s 的拓展名不是主题</string>
     <string name="exception_theme_unknown">未知主题 %1$s</string>
     <string name="exception_libime_dict_filename">文件 %1$s 的拓展名不是 libime 词库</string>
@@ -290,6 +283,9 @@
     <string name="status_area">状态区域</string>
     <string name="expand_candidates_list">展开候选词列表</string>
     <string name="hide_candidates_list">隐藏</string>
+    <string name="candidate_mode_frequency">词频</string>
+    <string name="candidate_mode_single">单字</string>
+    <string name="candidate_mode_handwriting">手写找字</string>
     <string name="switch_to_voice_input">切换到语音输入</string>
     <string name="hide_keyboard">隐藏键盘</string>
     <string name="private_mode">隐私模式（点击以切换工具栏）</string>
@@ -297,6 +293,7 @@
     <string name="expand_toolbar">展开工具栏</string>
     <string name="back_to_keyboard">返回键盘</string>
     <string name="backspace">退格</string>
+    <string name="enter">回车</string>
     <string name="move_cursor_up">向上移动光标</string>
     <string name="move_cursor_right">向右移动光标</string>
     <string name="move_cursor_down">向下移动光标</string>
@@ -353,6 +350,7 @@
     <string name="asr_tap_to_finish">轻触结束</string>
     <string name="asr_tap_to_cancel">轻触取消</string>
     <string name="asr_recognizing">正在识别…</string>
+    <string name="asr_error">识别失败</string>
     <string name="asr_space_listening">正在聆听</string>
     <string name="asr_space_recognizing">正在识别</string>
     <string name="asr_disabled">语音输入已在设置中关闭。</string>

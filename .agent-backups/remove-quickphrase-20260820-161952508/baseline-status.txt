@@ -1,0 +1,6 @@
+ M app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CommonKeyActionListener.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyDefPreset.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/PreferenceScreenFactory.kt
+ M app/src/main/java/org/fcitx/fcitx5/android/ui/main/settings/addon/AddonListFragment.kt
+?? .agent-backups/
+?? nul

@@ -5,28 +5,24 @@
 package org.fcitx.fcitx5.android.input.editing
 
 import android.content.Context
-import android.view.View
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.InputFeedbacks
 import org.fcitx.fcitx5.android.data.theme.Theme
-import org.fcitx.fcitx5.android.input.bar.ui.ToolButton
-import splitties.dimensions.dp
 import splitties.views.dsl.constraintlayout.above
 import splitties.views.dsl.constraintlayout.below
 import splitties.views.dsl.constraintlayout.bottomOfParent
 import splitties.views.dsl.constraintlayout.constraintLayout
-import splitties.views.dsl.constraintlayout.lParams
 import splitties.views.dsl.constraintlayout.leftOfParent
 import splitties.views.dsl.constraintlayout.leftToRightOf
+import splitties.views.dsl.constraintlayout.lParams
+import splitties.views.dsl.constraintlayout.matchConstraints
 import splitties.views.dsl.constraintlayout.rightOfParent
 import splitties.views.dsl.constraintlayout.rightToLeftOf
 import splitties.views.dsl.constraintlayout.topOfParent
 import splitties.views.dsl.core.Ui
 import splitties.views.dsl.core.add
-import splitties.views.dsl.core.horizontalLayout
-import splitties.views.dsl.core.lParams
 
 class TextEditingUi(
     override val ctx: Context,
@@ -76,13 +72,16 @@ class TextEditingUi(
 
     val selectAllButton = textButton(android.R.string.selectAll, altStyle = true)
 
-    val cutButton = textButton(android.R.string.cut, altStyle = true).apply {
-        visibility = View.GONE
+    val cutButton = textButton(android.R.string.cut, altStyle = true)
+
+    val pasteButton = textButton(android.R.string.paste, altStyle = true)
+
+    val enterButton = iconButton(R.drawable.ic_baseline_keyboard_return_24, altStyle = true).apply {
+        soundEffect = InputFeedbacks.SoundEffect.Return
+        contentDescription = ctx.getString(R.string.enter)
     }
 
     val copyButton = textButton(android.R.string.copy, altStyle = true)
-
-    val pasteButton = textButton(android.R.string.paste, altStyle = true)
 
     val backspaceButton = iconButton(R.drawable.ic_baseline_backspace_24, altStyle = true).apply {
         soundEffect = InputFeedbacks.SoundEffect.Delete
@@ -90,111 +89,141 @@ class TextEditingUi(
     }
 
     override val root = constraintLayout {
-        add(leftButton, lParams {
+        // Four equal-height rows. Buttons use parent-relative positions so the layout
+        // remains stable on narrow screens and in landscape orientation.
+        add(upButton, lParams(matchConstraints, matchConstraints) {
             topOfParent()
+            bottomOfParent()
             leftOfParent()
-            above(homeButton)
-            rightToLeftOf(selectButton)
+            rightOfParent()
+            matchConstraintPercentWidth = 0.22f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.365f
+            verticalBias = 0.125f
         })
-        add(upButton, lParams {
+        add(backspaceButton, lParams(matchConstraints, matchConstraints) {
             topOfParent()
-            leftToRightOf(leftButton)
-            above(selectButton)
-            rightToLeftOf(rightButton)
-        })
-        add(selectButton, lParams {
-            below(upButton)
-            leftToRightOf(leftButton)
-            above(downButton)
-            rightToLeftOf(rightButton)
-        })
-        add(downButton, lParams {
-            below(selectButton)
-            leftToRightOf(leftButton)
-            above(homeButton)
-            rightToLeftOf(rightButton)
-        })
-        add(rightButton, lParams {
-            topOfParent()
-            leftToRightOf(selectButton)
-            above(endButton)
-            rightToLeftOf(copyButton)
-        })
-
-        add(homeButton, lParams {
-            below(downButton)
+            bottomOfParent()
             leftOfParent()
-            bottomOfParent()
-            rightToLeftOf(endButton)
+            rightOfParent()
+            matchConstraintPercentWidth = 0.22f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.83f
+            verticalBias = 0.125f
         })
-        add(endButton, lParams {
-            below(downButton)
-            leftToRightOf(homeButton)
-            bottomOfParent()
-            rightToLeftOf(backspaceButton)
-        })
-
-        add(selectAllButton, lParams {
+        add(leftButton, lParams(matchConstraints, matchConstraints) {
             topOfParent()
-            leftToRightOf(rightButton)
-            rightOfParent()
-            above(cutButton)
-            matchConstraintPercentWidth = 0.3f
-        })
-        add(cutButton, lParams {
-            below(selectAllButton)
-            leftToRightOf(rightButton)
-            rightOfParent()
-            above(copyButton)
-            matchConstraintPercentWidth = 0.3f
-        })
-        add(copyButton, lParams {
-            below(cutButton)
-            leftToRightOf(rightButton)
-            rightOfParent()
-            above(pasteButton)
-            matchConstraintPercentWidth = 0.3f
-        })
-        add(pasteButton, lParams {
-            below(copyButton)
-            leftToRightOf(rightButton)
-            rightOfParent()
-            above(backspaceButton)
-            matchConstraintPercentWidth = 0.3f
-        })
-        add(backspaceButton, lParams {
-            below(pasteButton)
-            leftToRightOf(rightButton)
-            rightOfParent()
             bottomOfParent()
-            matchConstraintPercentWidth = 0.3f
+            leftOfParent()
+            rightOfParent()
+            matchConstraintPercentWidth = 0.18f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.13f
+            verticalBias = 0.375f
+        })
+        add(selectButton, lParams(matchConstraints, matchConstraints) {
+            topOfParent()
+            bottomOfParent()
+            leftOfParent()
+            rightOfParent()
+            matchConstraintPercentWidth = 0.22f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.365f
+            verticalBias = 0.375f
+        })
+        add(rightButton, lParams(matchConstraints, matchConstraints) {
+            topOfParent()
+            bottomOfParent()
+            leftOfParent()
+            rightOfParent()
+            matchConstraintPercentWidth = 0.18f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.59f
+            verticalBias = 0.375f
+        })
+        add(cutButton, lParams(matchConstraints, matchConstraints) {
+            topOfParent()
+            bottomOfParent()
+            leftOfParent()
+            rightOfParent()
+            matchConstraintPercentWidth = 0.22f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.83f
+            verticalBias = 0.375f
+        })
+        add(downButton, lParams(matchConstraints, matchConstraints) {
+            topOfParent()
+            bottomOfParent()
+            leftOfParent()
+            rightOfParent()
+            matchConstraintPercentWidth = 0.22f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.365f
+            verticalBias = 0.625f
+        })
+        add(pasteButton, lParams(matchConstraints, matchConstraints) {
+            topOfParent()
+            bottomOfParent()
+            leftOfParent()
+            rightOfParent()
+            matchConstraintPercentWidth = 0.22f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.83f
+            verticalBias = 0.625f
+        })
+        add(homeButton, lParams(matchConstraints, matchConstraints) {
+            topOfParent()
+            bottomOfParent()
+            leftOfParent()
+            rightOfParent()
+            matchConstraintPercentWidth = 0.16f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.08f
+            verticalBias = 0.875f
+        })
+        add(endButton, lParams(matchConstraints, matchConstraints) {
+            topOfParent()
+            bottomOfParent()
+            leftOfParent()
+            rightOfParent()
+            matchConstraintPercentWidth = 0.16f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.26f
+            verticalBias = 0.875f
+        })
+        add(selectAllButton, lParams(matchConstraints, matchConstraints) {
+            topOfParent()
+            bottomOfParent()
+            leftOfParent()
+            rightOfParent()
+            matchConstraintPercentWidth = 0.16f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.44f
+            verticalBias = 0.875f
+        })
+        add(copyButton, lParams(matchConstraints, matchConstraints) {
+            topOfParent()
+            bottomOfParent()
+            leftOfParent()
+            rightOfParent()
+            matchConstraintPercentWidth = 0.16f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.62f
+            verticalBias = 0.875f
+        })
+        add(enterButton, lParams(matchConstraints, matchConstraints) {
+            topOfParent()
+            bottomOfParent()
+            leftOfParent()
+            rightOfParent()
+            matchConstraintPercentWidth = 0.22f
+            matchConstraintPercentHeight = 0.25f
+            horizontalBias = 0.83f
+            verticalBias = 0.875f
         })
     }
 
     fun updateSelection(hasSelection: Boolean, userSelection: Boolean) {
-        selectButton.isActivated = (hasSelection || userSelection)
-        if (hasSelection) {
-            selectAllButton.apply {
-                visibility = View.GONE
-            }
-            cutButton.apply {
-                visibility = View.VISIBLE
-            }
-        } else {
-            selectAllButton.apply {
-                visibility = View.VISIBLE
-            }
-            cutButton.apply {
-                visibility = View.GONE
-            }
-        }
-    }
-
-    val clipboardButton = ToolButton(ctx, R.drawable.ic_clipboard, theme).apply {
-        contentDescription = ctx.getString(R.string.clipboard)
-    }
-
-    val extension = horizontalLayout {
-        add(clipboardButton, lParams(dp(40), dp(40)))
+        selectButton.isActivated = hasSelection || userSelection
     }
 }
