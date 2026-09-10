@@ -4,8 +4,10 @@
  */
 #include <jni.h>
 
+#include <getopt.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <memory>
 #include <future>
 #include <fstream>
@@ -15,6 +17,7 @@
 #include <uv.h>
 
 #include <fcitx/instance.h>
+#include <fcitx/globalconfig.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/inputmethodentry.h>
 #include <fcitx/inputmethodengine.h>
@@ -80,17 +83,38 @@ public:
         return uv_run(get_event_base(), UV_RUN_ONCE);
     }
 
-    void startup(const std::function<void(fcitx::AddonInstance *)> &setupCallback) {
-        p_instance = std::make_unique<fcitx::Instance>(0, nullptr);
+    bool startup(const std::function<void(fcitx::AddonInstance *)> &setupCallback) {
+        char programName[] = "fcitx5-android";
+        char enableFrontend[] = "--enable=androidfrontend";
+        char *argv[] = {programName, enableFrontend, nullptr};
+        optind = 1;
+        p_instance = std::make_unique<fcitx::Instance>(2, argv);
         p_instance->addonManager().registerLoader(std::make_unique<fcitx::AndroidSharedLibraryLoader>());
         p_dispatcher = std::make_unique<fcitx::EventDispatcher>();
         p_dispatcher->attach(&p_instance->eventLoop());
         p_instance->initialize();
         auto &addonMgr = p_instance->addonManager();
         p_frontend = addonMgr.addon("androidfrontend");
+        if (!p_frontend) {
+            FCITX_ERROR() << "Mandatory androidfrontend addon failed to load";
+            p_dispatcher->detach();
+            resetGlobalPointers();
+            return false;
+        }
+        auto &globalConfig = p_instance->globalConfig();
+        auto disabledAddons = globalConfig.disabledAddons();
+        if (std::erase(disabledAddons, "androidfrontend") > 0) {
+            globalConfig.setDisabledAddons(disabledAddons);
+            if (globalConfig.safeSave()) {
+                FCITX_INFO() << "Removed stale androidfrontend disable override";
+            } else {
+                FCITX_WARN() << "Could not persist androidfrontend disable override removal";
+            }
+        }
         p_unicode = addonMgr.addon("unicode");
         p_clipboard = addonMgr.addon("clipboard", true);
         setupCallback(p_frontend);
+        return true;
     }
 
     void reloadConfig() {
@@ -704,7 +728,7 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
     umask(007);
     fcitx::StandardPaths::global().syncUmask();
 
-    Fcitx::Instance().startup([&](auto *androidfrontend) {
+    if (!Fcitx::Instance().startup([&](auto *androidfrontend) {
         FCITX_INFO() << "Setting up callback";
         readyCallback();
         androidfrontend->template call<fcitx::IAndroidFrontend::setCandidateListCallback>(candidateListCallback);
@@ -718,7 +742,10 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
         androidfrontend->template call<fcitx::IAndroidFrontend::setPagedCandidateCallback>(pagedCandidateCallback);
         androidfrontend->template call<fcitx::IAndroidFrontend::setSwitchInputMethodCallback>(switchInputMethodCallback);
         androidfrontend->template call<fcitx::IAndroidFrontend::setToastCallback>(toastCallback);
-    });
+    })) {
+        throwJavaException(env, "Failed to load mandatory androidfrontend addon");
+        return;
+    }
     FCITX_INFO() << "Finishing startup";
 }
 
