@@ -28,4 +28,7 @@ fun Timber.Forest.setupForest(verbose: Boolean) {
         uprootAll()
     }
     plant(if (BuildConfig.DEBUG || verbose) VerboseTree() else ConciseTree())
+    // The file copy stays on no matter what the console setting is: it is the one a user can
+    // hand over when logcat gave the log page nothing.
+    plant(LogFileTree())
 }

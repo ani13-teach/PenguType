@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.text.InputType
 import android.widget.EditText
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.preference.ListPreference
@@ -18,7 +19,9 @@ import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.asr.AsrSettings
+import org.fcitx.fcitx5.android.asr.AudioRecorder
 import org.fcitx.fcitx5.android.ui.common.PaddingPreferenceFragment
+import org.fcitx.fcitx5.android.ui.main.settings.DialogSeekBarPreference
 import org.fcitx.fcitx5.android.ui.main.settings.SettingsRoute
 import org.fcitx.fcitx5.android.utils.navigateWithAnim
 
@@ -112,6 +115,58 @@ class AsrSettingsFragment : PaddingPreferenceFragment() {
             }
             addPreference(microphonePreference)
 
+            // The category must be added to the screen before its children: a freshly built category
+            // has no PreferenceManager yet, and adding a child would ask it for the next id.
+            val retryCategory = PreferenceCategory(ctx).apply {
+                title = getString(R.string.asr_retry)
+                isIconSpaceReserved = false
+            }
+            addPreference(retryCategory)
+            retryCategory.addPreference(
+                retryPreference(
+                    R.string.asr_retry_count,
+                    R.string.asr_retry_count_message,
+                    AsrSettings.retryCountKey,
+                    AsrSettings.defaultRetryCount,
+                    AsrSettings.minRetryCount,
+                    AsrSettings.maxRetryCount,
+                    "",
+                )
+            )
+            retryCategory.addPreference(
+                retryPreference(
+                    R.string.asr_retry_interval,
+                    R.string.asr_retry_interval_message,
+                    AsrSettings.retryIntervalSecondsKey,
+                    AsrSettings.defaultRetryIntervalSeconds,
+                    AsrSettings.minRetryIntervalSeconds,
+                    AsrSettings.maxRetryIntervalSeconds,
+                    getString(R.string.asr_retry_seconds_unit),
+                )
+            )
+            retryCategory.addPreference(
+                retryPreference(
+                    R.string.asr_attempt_timeout,
+                    R.string.asr_attempt_timeout_message,
+                    AsrSettings.attemptTimeoutSecondsKey,
+                    AsrSettings.defaultAttemptTimeoutSeconds,
+                    AsrSettings.minAttemptTimeoutSeconds,
+                    AsrSettings.maxAttemptTimeoutSeconds,
+                    getString(R.string.asr_retry_seconds_unit),
+                )
+            )
+            retryCategory.addPreference(
+                retryPreference(
+                    R.string.asr_retry_total,
+                    R.string.asr_retry_total_message,
+                    AsrSettings.retryTotalSecondsKey,
+                    AsrSettings.defaultRetryTotalSeconds,
+                    AsrSettings.minRetryTotalSeconds,
+                    AsrSettings.maxRetryTotalSeconds,
+                    getString(R.string.asr_retry_seconds_unit),
+                )
+            )
+
             addPreference(PreferenceCategory(ctx).apply {
                 title = getString(R.string.asr_data)
                 isIconSpaceReserved = false
@@ -127,7 +182,7 @@ class AsrSettingsFragment : PaddingPreferenceFragment() {
             })
             addPreference(Preference(ctx).apply {
                 title = getString(R.string.asr_usage)
-                summary = getString(R.string.asr_usage_summary)
+                summary = getString(R.string.asr_usage_summary, AudioRecorder.maxDurationMs / 1_000)
                 isSelectable = false
                 isIconSpaceReserved = false
             })
@@ -140,6 +195,30 @@ class AsrSettingsFragment : PaddingPreferenceFragment() {
         super.onResume()
         if (::apiKeyPreference.isInitialized) refreshProviderConfiguration()
         if (::microphonePreference.isInitialized) updateMicrophoneSummary()
+    }
+
+    /** The retry knobs share one shape: a slider dialog that persists its own value. */
+    private fun retryPreference(
+        @StringRes title: Int,
+        @StringRes message: Int,
+        key: String,
+        defaultValue: Int,
+        min: Int,
+        max: Int,
+        unitLabel: String,
+    ) = DialogSeekBarPreference(requireContext()).also { pref ->
+        pref.key = key
+        pref.isIconSpaceReserved = false
+        pref.isSingleLineTitle = false
+        pref.summaryProvider = DialogSeekBarPreference.SimpleSummaryProvider
+        pref.setDefaultValue(defaultValue)
+        pref.setTitle(title)
+        pref.setDialogTitle(title)
+        pref.dialogMessage = getString(message)
+        pref.min = min
+        pref.max = max
+        pref.step = 1
+        pref.unit = unitLabel
     }
 
     private fun providerLabels() = arrayOf(

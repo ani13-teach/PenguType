@@ -32,6 +32,7 @@ class AsrSessionController(
     private val recorder = AudioRecorder(context)
     private val client = AsrClient(context)
     private var recognitionJob: Job? = null
+    private var autoFinishJob: Job? = null
     private var errorResetJob: Job? = null
     private var currentAudio: RecordedAudio? = null
     private var recognitionGeneration = 0L
@@ -52,6 +53,12 @@ class AsrSessionController(
             AsrForegroundService.start(context)
             recorder.start()
             updateState(State.Recording(System.currentTimeMillis()))
+            // Stop on our own once the recorder hits its limit, instead of leaving the user talking
+            // into a microphone that is no longer capturing.
+            autoFinishJob = scope.launch {
+                delay(AudioRecorder.maxDurationMs)
+                finish()
+            }
             StartResult.Started
         } catch (error: Exception) {
             AsrForegroundService.stop(context)
@@ -61,6 +68,8 @@ class AsrSessionController(
     }
 
     fun finish() {
+        autoFinishJob?.cancel()
+        autoFinishJob = null
         if (state !is State.Recording) return
         val audio = try {
             recorder.stop()
@@ -118,6 +127,8 @@ class AsrSessionController(
 
     fun cancel() {
         recognitionGeneration++
+        autoFinishJob?.cancel()
+        autoFinishJob = null
         errorResetJob?.cancel()
         errorResetJob = null
         if (state is State.Recording) {

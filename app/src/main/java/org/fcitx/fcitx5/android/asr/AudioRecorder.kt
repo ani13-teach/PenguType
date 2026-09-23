@@ -22,7 +22,7 @@ class AudioRecorder(private val context: Context) {
         const val sampleRate = 16_000
         private const val channelConfig = AudioFormat.CHANNEL_IN_MONO
         private const val encoding = AudioFormat.ENCODING_PCM_16BIT
-        const val maxDurationMs = 180_000L
+        const val maxDurationMs = 60_000L
     }
 
     private var recorder: AudioRecord? = null

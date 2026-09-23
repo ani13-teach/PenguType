@@ -77,6 +77,47 @@ object AsrSettings {
     fun isConfigured(context: Context, provider: Provider = provider(context)): Boolean =
         !apiKey(context, provider).isNullOrBlank()
 
+    // Retry policy. The settings screen persists these keys itself, so they are public and both
+    // sides read the bounds and the defaults from here instead of keeping their own copies.
+    const val attemptTimeoutSecondsKey = "asr_attempt_timeout_seconds"
+    const val retryCountKey = "asr_retry_count"
+    const val retryIntervalSecondsKey = "asr_retry_interval_seconds"
+    const val retryTotalSecondsKey = "asr_retry_total_seconds"
+
+    const val minAttemptTimeoutSeconds = 5
+    const val maxAttemptTimeoutSeconds = 60
+    const val minRetryCount = 0
+    const val maxRetryCount = 5
+    const val minRetryIntervalSeconds = 1
+    const val maxRetryIntervalSeconds = 10
+    const val minRetryTotalSeconds = 10
+    const val maxRetryTotalSeconds = 120
+
+    const val defaultAttemptTimeoutSeconds = 20
+    const val defaultRetryCount = 1
+    const val defaultRetryIntervalSeconds = 1
+    const val defaultRetryTotalSeconds = 20
+
+    /** How long a single request may take, uploading the recording included. */
+    fun attemptTimeoutSeconds(context: Context): Int = prefs(context)
+        .getInt(attemptTimeoutSecondsKey, defaultAttemptTimeoutSeconds)
+        .coerceIn(minAttemptTimeoutSeconds, maxAttemptTimeoutSeconds)
+
+    /** How many extra attempts a failed recognition may make. */
+    fun retryCount(context: Context): Int = prefs(context)
+        .getInt(retryCountKey, defaultRetryCount)
+        .coerceIn(minRetryCount, maxRetryCount)
+
+    /** How long to wait before an extra attempt. */
+    fun retryIntervalSeconds(context: Context): Int = prefs(context)
+        .getInt(retryIntervalSecondsKey, defaultRetryIntervalSeconds)
+        .coerceIn(minRetryIntervalSeconds, maxRetryIntervalSeconds)
+
+    /** Upper bound for one recognition, extra attempts and waits included. */
+    fun retryTotalSeconds(context: Context): Int = prefs(context)
+        .getInt(retryTotalSecondsKey, defaultRetryTotalSeconds)
+        .coerceIn(minRetryTotalSeconds, maxRetryTotalSeconds)
+
     private fun prefs(context: Context) = PreferenceManager.getDefaultSharedPreferences(context)
 
     private fun encrypt(value: String): String {

@@ -24,6 +24,7 @@ import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.databinding.ActivityLogBinding
 import org.fcitx.fcitx5.android.ui.main.log.LogView
 import org.fcitx.fcitx5.android.utils.DeviceInfo
+import org.fcitx.fcitx5.android.utils.LogFile
 import org.fcitx.fcitx5.android.utils.Logcat
 import org.fcitx.fcitx5.android.utils.iso8601UTCDateTime
 import org.fcitx.fcitx5.android.utils.item
@@ -74,6 +75,7 @@ class LogActivity : AppCompatActivity() {
         setContentView(binding.root)
         setSupportActionBar(binding.toolbar)
         this@LogActivity.logView = binding.logView
+        loadRecordedLogs()
         if (intent.hasExtra(FROM_CRASH)) {
             fromCrash = true
             supportActionBar!!.setTitle(R.string.crash_logs)
@@ -93,6 +95,19 @@ class LogActivity : AppCompatActivity() {
         registerLauncher()
     }
 
+    /**
+     * Puts what the app wrote to disk before this page was opened on screen, so a device that
+     * hands `logcat` nothing still shows something, and the export button saves it.
+     */
+    private fun loadRecordedLogs() {
+        lifecycleScope.launch {
+            val lines = withContext(Dispatchers.IO) { LogFile.tail(MAX_RECORDED_LINES) }
+            if (lines.isEmpty()) return@launch
+            logView.append(getString(R.string.recorded_logs, lines.size))
+            lines.forEach { logView.append(it) }
+        }
+    }
+
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         val iconTint = styledColor(android.R.attr.colorControlNormal)
         if (!fromCrash) {
@@ -109,5 +124,6 @@ class LogActivity : AppCompatActivity() {
     companion object {
         const val FROM_CRASH = "from_crash"
         const val CRASH_STACK_TRACE = "crash_stack_trace"
+        private const val MAX_RECORDED_LINES = 2000
     }
 }

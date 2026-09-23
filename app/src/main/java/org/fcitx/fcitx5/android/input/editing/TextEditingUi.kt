@@ -10,16 +10,12 @@ import androidx.annotation.StringRes
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.InputFeedbacks
 import org.fcitx.fcitx5.android.data.theme.Theme
-import splitties.views.dsl.constraintlayout.above
-import splitties.views.dsl.constraintlayout.below
 import splitties.views.dsl.constraintlayout.bottomOfParent
 import splitties.views.dsl.constraintlayout.constraintLayout
 import splitties.views.dsl.constraintlayout.leftOfParent
-import splitties.views.dsl.constraintlayout.leftToRightOf
 import splitties.views.dsl.constraintlayout.lParams
 import splitties.views.dsl.constraintlayout.matchConstraints
 import splitties.views.dsl.constraintlayout.rightOfParent
-import splitties.views.dsl.constraintlayout.rightToLeftOf
 import splitties.views.dsl.constraintlayout.topOfParent
 import splitties.views.dsl.core.Ui
 import splitties.views.dsl.core.add
@@ -89,138 +85,37 @@ class TextEditingUi(
     }
 
     override val root = constraintLayout {
-        // Four equal-height rows. Buttons use parent-relative positions so the layout
-        // remains stable on narrow screens and in landscape orientation.
-        add(upButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.22f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.365f
-            verticalBias = 0.125f
-        })
-        add(backspaceButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.22f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.83f
-            verticalBias = 0.125f
-        })
-        add(leftButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.18f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.13f
-            verticalBias = 0.375f
-        })
-        add(selectButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.22f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.365f
-            verticalBias = 0.375f
-        })
-        add(rightButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.18f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.59f
-            verticalBias = 0.375f
-        })
-        add(cutButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.22f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.83f
-            verticalBias = 0.375f
-        })
-        add(downButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.22f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.365f
-            verticalBias = 0.625f
-        })
-        add(pasteButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.22f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.83f
-            verticalBias = 0.625f
-        })
-        add(homeButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.16f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.08f
-            verticalBias = 0.875f
-        })
-        add(endButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.16f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.26f
-            verticalBias = 0.875f
-        })
-        add(selectAllButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.16f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.44f
-            verticalBias = 0.875f
-        })
-        add(copyButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.16f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.62f
-            verticalBias = 0.875f
-        })
-        add(enterButton, lParams(matchConstraints, matchConstraints) {
-            topOfParent()
-            bottomOfParent()
-            leftOfParent()
-            rightOfParent()
-            matchConstraintPercentWidth = 0.22f
-            matchConstraintPercentHeight = 0.25f
-            horizontalBias = 0.83f
-            verticalBias = 0.875f
-        })
+        val rowCount = 4
+
+        fun addCell(button: TextEditingButton, row: Int, column: Int, columnCount: Int) {
+            add(button, lParams(matchConstraints, matchConstraints) {
+                topOfParent()
+                bottomOfParent()
+                leftOfParent()
+                rightOfParent()
+                matchConstraintPercentWidth = 1f / columnCount
+                matchConstraintPercentHeight = 1f / rowCount
+                horizontalBias = column.toFloat() / (columnCount - 1)
+                verticalBias = row.toFloat() / (rowCount - 1)
+            })
+        }
+
+        addCell(cutButton, row = 0, column = 0, columnCount = 4)
+        addCell(upButton, row = 0, column = 1, columnCount = 4)
+        addCell(enterButton, row = 0, column = 2, columnCount = 4)
+        addCell(selectAllButton, row = 0, column = 3, columnCount = 4)
+
+        addCell(leftButton, row = 1, column = 0, columnCount = 4)
+        addCell(selectButton, row = 1, column = 1, columnCount = 4)
+        addCell(rightButton, row = 1, column = 2, columnCount = 4)
+        addCell(copyButton, row = 1, column = 3, columnCount = 4)
+
+        addCell(downButton, row = 2, column = 1, columnCount = 4)
+        addCell(pasteButton, row = 2, column = 3, columnCount = 4)
+
+        addCell(homeButton, row = 3, column = 0, columnCount = 3)
+        addCell(endButton, row = 3, column = 1, columnCount = 3)
+        addCell(backspaceButton, row = 3, column = 2, columnCount = 3)
     }
 
     fun updateSelection(hasSelection: Boolean, userSelection: Boolean) {
