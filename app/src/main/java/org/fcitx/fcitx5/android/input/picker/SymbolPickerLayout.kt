@@ -23,6 +23,13 @@ class SymbolPickerLayout(context: Context, theme: Theme) : LinearLayout(context)
         const val ColumnCount = 4
     }
 
+    var onWindowVisibilityChange: ((Boolean) -> Unit)? = null
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        onWindowVisibilityChange?.invoke(visibility == View.VISIBLE)
+    }
+
     val embeddedKeyboard: BaseKeyboard = PickerLayout.SymbolControls(context, theme)
     val tabsUi = PickerTabsUi(context, theme, vertical = true)
     private val sideColumn = LinearLayout(context).apply {
@@ -35,12 +42,18 @@ class SymbolPickerLayout(context: Context, theme: Theme) : LinearLayout(context)
         addView(tabsUi.root)
     }
     val grid = RecyclerView(context).apply {
-        layoutManager = GridLayoutManager(context, ColumnCount)
+        val recyclerView = this
+        layoutManager = GridLayoutManager(context, ColumnCount).apply {
+            spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                override fun getSpanSize(position: Int): Int =
+                    (recyclerView.adapter as? SymbolPickerAdapter)?.getSpanSize(position) ?: 1
+            }
+        }
         itemAnimator = null
         overScrollMode = View.OVER_SCROLL_NEVER
         isHorizontalScrollBarEnabled = false
         isVerticalScrollBarEnabled = false
-        addItemDecoration(SymbolGridDecoration(ColumnCount, theme.dividerColor))
+        addItemDecoration(SymbolGridDecoration(theme.dividerColor))
         background = ColorDrawable(theme.keyBackgroundColor)
     }
 

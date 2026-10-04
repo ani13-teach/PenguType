@@ -32,6 +32,16 @@ class AsrSettingsFragment : PaddingPreferenceFragment() {
     private lateinit var endpointPreference: Preference
     private lateinit var apiKeyPreference: Preference
     private lateinit var microphonePreference: Preference
+    private lateinit var retryCategory: PreferenceCategory
+    private lateinit var realtimeInfoPreference: Preference
+    private lateinit var usagePreference: Preference
+    private val tencentCredentialPreferences = mutableMapOf<TencentField, Preference>()
+
+    private enum class TencentField(@StringRes val title: Int) {
+        AppId(R.string.asr_tencent_app_id),
+        SecretId(R.string.asr_tencent_secret_id),
+        SecretKey(R.string.asr_tencent_secret_key),
+    }
 
     private val microphonePermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -98,6 +108,26 @@ class AsrSettingsFragment : PaddingPreferenceFragment() {
             }
             addPreference(apiKeyPreference)
 
+            TencentField.entries.forEach { field ->
+                val pref = Preference(ctx).apply {
+                    setTitle(field.title)
+                    isIconSpaceReserved = false
+                    setOnPreferenceClickListener {
+                        showTencentCredentialDialog(field)
+                        true
+                    }
+                }
+                tencentCredentialPreferences[field] = pref
+                addPreference(pref)
+            }
+            realtimeInfoPreference = Preference(ctx).apply {
+                title = getString(R.string.asr_realtime_info)
+                summary = getString(R.string.asr_realtime_info_summary)
+                isSelectable = false
+                isIconSpaceReserved = false
+            }
+            addPreference(realtimeInfoPreference)
+
             addPreference(Preference(ctx).apply {
                 title = getString(R.string.asr_language)
                 summary = getString(R.string.asr_language_auto)
@@ -117,7 +147,7 @@ class AsrSettingsFragment : PaddingPreferenceFragment() {
 
             // The category must be added to the screen before its children: a freshly built category
             // has no PreferenceManager yet, and adding a child would ask it for the next id.
-            val retryCategory = PreferenceCategory(ctx).apply {
+            retryCategory = PreferenceCategory(ctx).apply {
                 title = getString(R.string.asr_retry)
                 isIconSpaceReserved = false
             }
@@ -180,12 +210,12 @@ class AsrSettingsFragment : PaddingPreferenceFragment() {
                     true
                 }
             })
-            addPreference(Preference(ctx).apply {
+            usagePreference = Preference(ctx).apply {
                 title = getString(R.string.asr_usage)
-                summary = getString(R.string.asr_usage_summary, AudioRecorder.maxDurationMs / 1_000)
                 isSelectable = false
                 isIconSpaceReserved = false
-            })
+            }
+            addPreference(usagePreference)
         }
         refreshProviderConfiguration()
         updateMicrophoneSummary()
@@ -224,6 +254,7 @@ class AsrSettingsFragment : PaddingPreferenceFragment() {
     private fun providerLabels() = arrayOf(
         getString(R.string.asr_provider_mimo),
         getString(R.string.asr_provider_hunyuan),
+        getString(R.string.asr_provider_tencent_realtime),
     )
 
     private fun refreshProviderConfiguration() {
@@ -234,8 +265,17 @@ class AsrSettingsFragment : PaddingPreferenceFragment() {
             providerLabels()[provider.ordinal]
         )
         modelPreference.summary = provider.model
-        endpointPreference.summary = getString(R.string.asr_endpoint_paygo)
+        val realtime = provider == AsrSettings.Provider.TencentRealtime
+        endpointPreference.summary = if (realtime) provider.endpoint else getString(R.string.asr_endpoint_paygo)
+        apiKeyPreference.isVisible = !realtime
+        tencentCredentialPreferences.values.forEach { it.isVisible = realtime }
+        realtimeInfoPreference.isVisible = realtime
+        retryCategory.isVisible = !realtime
+        retryCategory.isEnabled = !realtime
+        usagePreference.summary = if (realtime) getString(R.string.asr_realtime_usage_summary)
+        else getString(R.string.asr_usage_summary, AudioRecorder.maxDurationMs / 1_000)
         updateApiKeySummary()
+        updateTencentCredentialSummaries()
     }
 
     private fun showApiKeyDialog() {
@@ -284,6 +324,75 @@ class AsrSettingsFragment : PaddingPreferenceFragment() {
                 R.string.asr_api_key_not_configured
             }
         )
+    }
+
+    private fun tencentCredentialValue(field: TencentField): String = when (field) {
+        TencentField.AppId -> AsrSettings.tencentAppId(requireContext())
+        TencentField.SecretId -> AsrSettings.tencentSecretId(requireContext())
+        TencentField.SecretKey -> AsrSettings.tencentSecretKey(requireContext()).orEmpty()
+    }
+
+    private fun saveTencentCredential(field: TencentField, value: String) {
+        when (field) {
+            TencentField.AppId -> AsrSettings.setTencentAppId(requireContext(), value)
+            TencentField.SecretId -> AsrSettings.setTencentSecretId(requireContext(), value)
+            TencentField.SecretKey -> AsrSettings.setTencentSecretKey(requireContext(), value)
+        }
+    }
+
+    private fun updateTencentCredentialSummaries() {
+        tencentCredentialPreferences.forEach { (field, preference) ->
+            preference.summary = getString(
+                if (tencentCredentialValue(field).isNotBlank()) R.string.asr_api_key_configured
+                else R.string.asr_tencent_credential_not_configured
+            )
+        }
+    }
+
+    private fun showTencentCredentialDialog(field: TencentField) {
+        val input = EditText(requireContext()).apply {
+            inputType = when (field) {
+                TencentField.AppId -> InputType.TYPE_CLASS_NUMBER
+                TencentField.SecretId -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                TencentField.SecretKey -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            setText(tencentCredentialValue(field))
+            setSelection(text.length)
+            setPadding(48, 8, 48, 8)
+        }
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle(field.title)
+            .setMessage(R.string.asr_tencent_credentials_message)
+            .setView(input)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setNeutralButton(R.string.clear, null)
+            .setPositiveButton(R.string.save, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = input.text.toString().trim()
+                val valid = if (field == TencentField.AppId) value.matches(Regex("[1-9][0-9]*"))
+                else value.isNotBlank() && value.none { it.isWhitespace() || it.isISOControl() }
+                if (!valid) {
+                    input.error = getString(R.string.asr_tencent_credential_invalid)
+                } else if (runCatching { saveTencentCredential(field, value) }.isFailure) {
+                    input.error = getString(R.string.asr_credential_save_failed)
+                } else {
+                    updateTencentCredentialSummaries()
+                    dialog.dismiss()
+                }
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                if (runCatching { saveTencentCredential(field, "") }.isFailure) {
+                    input.error = getString(R.string.asr_credential_save_failed)
+                } else {
+                    updateTencentCredentialSummaries()
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        dialog.show()
     }
 
     private fun updateMicrophoneSummary() {

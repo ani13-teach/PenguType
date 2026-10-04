@@ -113,6 +113,9 @@ class PickerWindow(
             categories = data
         )
         layout.grid.adapter = adapter
+        layout.onWindowVisibilityChange = { visible ->
+            if (visible) adapter.refreshCommonIfSelected() else adapter.dismissMenu()
+        }
         layout.tabsUi.apply {
             setTabs(adapter.categoryList)
             setOnTabClickListener { index ->
@@ -166,6 +169,7 @@ class PickerWindow(
 
     override fun onAttached() {
         if (key == Key.Symbol) {
+            symbolAdapter.refreshCommonIfSelected()
             symbolLayout.embeddedKeyboard.keyActionListener = keyActionListener
         } else {
             pickerLayout.embeddedKeyboard.also {
@@ -181,6 +185,7 @@ class PickerWindow(
     override fun onDetached() {
         popup.dismissAll()
         if (key == Key.Symbol) {
+            symbolAdapter.dismissMenu()
             symbolLayout.embeddedKeyboard.keyActionListener = null
         } else {
             pickerLayout.embeddedKeyboard.keyActionListener = null

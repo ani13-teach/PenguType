@@ -186,8 +186,13 @@ private class AttemptTiming(private val bodyBytes: Int) : EventListener() {
 
 /** Dispatches recorded audio to the selected provider's pay-as-you-go API. */
 class AsrClient(private val context: Context) {
-    suspend fun recognize(audio: RecordedAudio): String {
-        val provider = AsrSettings.provider(context)
+    suspend fun recognize(
+        audio: RecordedAudio,
+        provider: AsrSettings.Provider = AsrSettings.provider(context),
+    ): String {
+        if (provider == AsrSettings.Provider.TencentRealtime) {
+            throw AsrException("Tencent realtime ASR requires a streaming session")
+        }
         val apiKey = AsrSettings.apiKey(context, provider)
             ?: throw AsrException("${provider.model} API Key is not configured")
         // The user decides how long one recognition may take in total, waits included.
@@ -241,6 +246,8 @@ class AsrClient(private val context: Context) {
                         recognizeMiMo(encodedAudio, apiKey, attemptTimeoutMs, attempt)
                     AsrSettings.Provider.Hunyuan ->
                         recognizeHunyuan(encodedAudio, apiKey, attemptTimeoutMs, attempt)
+                    AsrSettings.Provider.TencentRealtime ->
+                        throw AsrException("Tencent realtime ASR requires a streaming session")
                 }
                 Timber.i(
                     "ASR 结束 成功 尝试=%d次(重试%d次) 总用时=%s 其中重试等待=%s",
@@ -344,7 +351,8 @@ class AsrClient(private val context: Context) {
         // way to hand this attempt its own listener without a map from call to listener.
         val timing = AttemptTiming(requestBody.length)
         val call = httpClient.newBuilder().eventListener(timing).build().newCall(request)
-        // The client only carries a default, so the user's per-request ceiling is applied here.
+        // One deadline covers connection, upload, waiting and reading the response. The shared
+        // client has no independent stage timeouts that could cut this user-selected limit short.
         call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -424,9 +432,11 @@ class AsrClient(private val context: Context) {
 
     companion object {
         private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-        private const val connectTimeoutSeconds = 8L
         private val httpClient = OkHttpClient.Builder()
-            .connectTimeout(connectTimeoutSeconds, TimeUnit.SECONDS)
+            // Zero disables stage-specific deadlines, not the per-call or overall time limit.
+            .connectTimeout(0, TimeUnit.MILLISECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .writeTimeout(0, TimeUnit.MILLISECONDS)
             .build()
     }
 

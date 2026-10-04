@@ -29,7 +29,22 @@ object AsrSettings {
             "https://tokenhub.tencentmaas.com/v1/wand/asrproxy/sync_transcribe",
             "hunyuan"
         ),
+        TencentRealtime(
+            TencentRealtimeProtocol.engineModelType,
+            TencentRealtimeProtocol.endpoint,
+            "tencent_realtime"
+        ),
     }
+
+    data class TencentCredentials(val appId: String, val secretId: String, val secretKey: String) {
+        fun isValid(): Boolean = appId.matches(Regex("[1-9][0-9]*")) &&
+            secretId.isNotBlank() && secretId.none { it.isWhitespace() || it.isISOControl() } &&
+            secretKey.isNotBlank() && secretKey.none { it.isWhitespace() || it.isISOControl() }
+    }
+
+    private const val tencentAppIdKey = "asr_tencent_realtime_app_id"
+    private const val tencentSecretIdKey = "asr_tencent_realtime_secret_id"
+    private const val tencentSecretKeyKey = "asr_tencent_realtime_secret_key_encrypted"
 
     private const val enabledKey = "mimo_asr_enabled" // Keep the old key for seamless migration.
     private const val providerKey = "asr_provider"
@@ -56,6 +71,7 @@ object AsrSettings {
     }
 
     fun apiKey(context: Context, provider: Provider = provider(context)): String? {
+        if (provider == Provider.TencentRealtime) return null
         val preferences = prefs(context)
         val encoded = preferences.getString(encryptedKeyPrefix + provider.credentialGroup, null)
         if (encoded != null) return decrypt(encoded)
@@ -65,6 +81,7 @@ object AsrSettings {
     }
 
     fun setApiKey(context: Context, apiKey: String, provider: Provider = provider(context)) {
+        require(provider != Provider.TencentRealtime) { "Realtime ASR requires Tencent credentials" }
         val key = encryptedKeyPrefix + provider.credentialGroup
         val normalized = apiKey.trim()
         prefs(context).edit {
@@ -74,8 +91,42 @@ object AsrSettings {
         }
     }
 
+    fun tencentAppId(context: Context): String =
+        prefs(context).getString(tencentAppIdKey, null).orEmpty()
+
+    fun tencentSecretId(context: Context): String =
+        prefs(context).getString(tencentSecretIdKey, null).orEmpty()
+
+    fun tencentSecretKey(context: Context): String? =
+        prefs(context).getString(tencentSecretKeyKey, null)?.let(::decrypt)
+
+    fun setTencentAppId(context: Context, value: String) {
+        prefs(context).edit { putString(tencentAppIdKey, value.trim()) }
+    }
+
+    fun setTencentSecretId(context: Context, value: String) {
+        prefs(context).edit { putString(tencentSecretIdKey, value.trim()) }
+    }
+
+    fun setTencentSecretKey(context: Context, value: String) {
+        val normalized = value.trim()
+        val encrypted = normalized.takeIf { it.isNotEmpty() }?.let(::encrypt)
+        prefs(context).edit {
+            if (encrypted == null) remove(tencentSecretKeyKey)
+            else putString(tencentSecretKeyKey, encrypted)
+        }
+    }
+
+    /** Snapshot all three fields; incomplete or undecryptable configuration cannot start a stream. */
+    fun tencentCredentials(context: Context): TencentCredentials? = TencentCredentials(
+        tencentAppId(context), tencentSecretId(context), tencentSecretKey(context).orEmpty()
+    ).takeIf { it.isValid() }
+
     fun isConfigured(context: Context, provider: Provider = provider(context)): Boolean =
-        !apiKey(context, provider).isNullOrBlank()
+        when (provider) {
+            Provider.TencentRealtime -> tencentCredentials(context) != null
+            Provider.MiMo, Provider.Hunyuan -> !apiKey(context, provider).isNullOrBlank()
+        }
 
     // Retry policy. The settings screen persists these keys itself, so they are public and both
     // sides read the bounds and the defaults from here instead of keeping their own copies.

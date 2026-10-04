@@ -10,8 +10,8 @@ import org.fcitx.fcitx5.android.FcitxApplication
 import org.fcitx.fcitx5.android.data.RecentlyUsed
 import timber.log.Timber
 
-/** Persists the exact order of the last [limit] symbols pressed in the symbol picker. */
-class SymbolUsageHistory(private val limit: Int) {
+/** Persists pin/hidden membership and lifetime statistics separately from the visible ranking. */
+class SymbolUsageHistory {
 
     private val sharedPreferences = runCatching {
         FcitxApplication.getInstance().directBootAwareContext
@@ -20,107 +20,66 @@ class SymbolUsageHistory(private val limit: Int) {
         Timber.w(it, "Symbol usage persistence is unavailable")
     }.getOrNull()
 
-    private val history = load().toMutableList()
+    private var state = load()
 
-    val items: List<String>
-        get() = history.toList()
+    val pinnedItems: List<String>
+        get() = state.pinned
 
-    fun insert(item: String) {
-        history.add(item)
-        trimToLimit()
-        save()
-    }
+    fun automaticItems(limit: Int = SymbolCommonState.AutomaticLimit): List<String> =
+        state.automaticItems(limit)
 
-    private fun load(): List<String> {
-        val preferences = sharedPreferences ?: return SimulatedInitialHistory.takeLast(limit)
-        return runCatching {
-            val rawValue = preferences.getString(PreferenceKey, null)
-            val loaded = when {
-                rawValue != null -> decode(rawValue, PreferenceKey)
-                else -> migrateLegacyRecentItems()
-            }
-            loaded.ifEmpty {
-                SimulatedInitialHistory.takeLast(limit).also { saveInitialHistory(it) }
-            }
-        }.onFailure {
-            Timber.w(it, "Failed to initialize symbol usage history")
-        }.getOrElse {
-            SimulatedInitialHistory.takeLast(limit)
+    fun isPinned(text: String): Boolean = text in state.pinned
+
+    fun isHidden(text: String): Boolean = text in state.hidden
+
+    fun insert(text: String) = update(state.recordUse(text))
+
+    fun pin(text: String) = update(state.pin(text))
+
+    fun unpin(text: String) = update(state.unpin(text))
+
+    fun hide(text: String) = update(state.hide(text))
+
+    fun restore(text: String) = update(state.restore(text))
+
+    private fun load(): SymbolCommonState {
+        val defaults = SymbolCommonState(pinned = PickerData.CommonSymbols)
+        val preferences = sharedPreferences ?: return defaults
+        val saved = preferences.getString(PreferenceKey, null)
+        if (saved != null) {
+            return runCatching { Json.decodeFromString<SymbolCommonState>(saved) }
+                .onFailure { Timber.w(it, "Failed to read common symbol state") }
+                .getOrDefault(defaults)
         }
+        // Do not seed artificial clicks. Retain statistics available from older versions.
+        val history = sequenceOf(LegacyHistoryKey, LegacySymbolKey).mapNotNull { key ->
+            val raw = preferences.getString(key, null) ?: return@mapNotNull null
+            runCatching { Json.decodeFromString<List<String>>(raw) }
+                .onFailure { Timber.w(it, "Failed to migrate symbol history") }
+                .getOrNull()
+        }.firstOrNull().orEmpty()
+        return SymbolCommonState.fromLegacy(history, PickerData.CommonSymbols).also { save(it) }
     }
 
-    private fun migrateLegacyRecentItems(): List<String> {
-        val preferences = sharedPreferences ?: return emptyList()
-        val rawValue = preferences.getString(LegacySymbolKey, "") ?: ""
-        if (rawValue.isEmpty()) return emptyList()
-        // Legacy entries preserve recency but not frequency.
-        val migrated = decode(rawValue, LegacySymbolKey).takeLast(limit)
-        if (migrated.isNotEmpty()) saveInitialHistory(migrated)
-        return migrated
+    private fun update(newState: SymbolCommonState) {
+        if (newState == state) return
+        state = newState
+        save(state)
     }
 
-    private fun decode(rawValue: String, key: String): List<String> {
-        return try {
-            Json.decodeFromString<List<String>>(rawValue)
-                .filter { it.isNotEmpty() }
-                .takeLast(limit)
-        } catch (error: Exception) {
-            Timber.w(error, "Failed to read symbol usage history")
-            runCatching { sharedPreferences?.edit { remove(key) } }
-            emptyList()
-        }
-    }
-
-    private fun saveInitialHistory(items: List<String>) {
+    private fun save(value: SymbolCommonState) {
         runCatching {
             sharedPreferences?.edit {
-                putString(PreferenceKey, Json.encodeToString(items))
+                putString(PreferenceKey, Json.encodeToString(value))
             }
         }.onFailure {
-            Timber.w(it, "Failed to seed symbol usage history")
+            Timber.w(it, "Failed to save common symbol state")
         }
-    }
-
-    private fun save() {
-        runCatching {
-            sharedPreferences?.edit {
-                putString(PreferenceKey, Json.encodeToString(history))
-            }
-        }.onFailure {
-            Timber.w(it, "Failed to save symbol usage history")
-        }
-    }
-
-    private fun trimToLimit() {
-        while (history.size > limit) history.removeAt(0)
     }
 
     private companion object {
-        const val PreferenceKey = "symbol_usage_history_v2"
+        const val PreferenceKey = "symbol_common_state_v3"
+        const val LegacyHistoryKey = "symbol_usage_history_v2"
         const val LegacySymbolKey = "Symbol"
-
-        // First-run signals exercise frequency and recency ordering before real presses exist.
-        val SimulatedInitialHistory = listOf("@", "。", "、", "@", "。", "@")
-    }
-}
-
-object SymbolUsageOrder {
-    /**
-     * Sort by frequency in the bounded history, then last use, then the stable default order.
-     * History is chronological: oldest first and newest last.
-     */
-    fun build(history: List<String>, fallback: List<String>): List<String> {
-        val counts = history.groupingBy { it }.eachCount()
-        val lastUse = history.withIndex().associate { (index, item) -> item to index }
-        val fallbackOrder = fallback.withIndex().associate { (index, item) -> item to index }
-        return LinkedHashSet<String>().apply {
-            addAll(history)
-            addAll(fallback)
-        }.sortedWith(
-            compareByDescending<String> { counts[it] ?: 0 }
-                .thenByDescending { lastUse[it] ?: -1 }
-                .thenBy { fallbackOrder[it] ?: Int.MAX_VALUE }
-                .thenBy { it }
-        )
     }
 }

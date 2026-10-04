@@ -409,6 +409,18 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
                 asrStatusUi.showRecording()
                 showAsrStatus()
             }
+            AsrSessionController.State.Connecting -> {
+                asrStatusUi.showConnecting()
+                showAsrStatus()
+            }
+            is AsrSessionController.State.Streaming -> {
+                asrStatusUi.showStreaming(state.preview)
+                showAsrStatus()
+            }
+            is AsrSessionController.State.Finalizing -> {
+                asrStatusUi.showFinalizing(state.preview)
+                showAsrStatus()
+            }
             AsrSessionController.State.Recognizing -> {
                 asrStatusUi.showRecognizing()
                 showAsrStatus()

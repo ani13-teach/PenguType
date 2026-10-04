@@ -166,6 +166,7 @@ class TextKeyboard(
         updatePunctuationKeys()
     }
 
+    private var asrActive = false
     private var spaceIdleLabel = ""
 
     override fun onInputMethodUpdate(ime: InputMethodEntry) {
@@ -173,14 +174,27 @@ class TextKeyboard(
             append(ime.displayName)
             ime.subMode.run { label.ifEmpty { name.ifEmpty { null } } }?.let { append(" ($it)") }
         }
-        space.mainText.text = spaceIdleLabel
+        if (!asrActive) space.mainText.text = spaceIdleLabel
         if (capsState != CapsState.None) {
             switchCapsState()
         }
     }
 
     override fun onAsrStateChanged(state: AsrSessionController.State) {
+        asrActive = state.isActive
         when (state) {
+            AsrSessionController.State.Connecting -> {
+                space.mainText.setText(R.string.asr_connecting)
+                space.img.imageTintList = ColorStateList.valueOf(theme.genericActiveBackgroundColor)
+            }
+            is AsrSessionController.State.Streaming -> {
+                space.mainText.setText(R.string.asr_streaming)
+                space.img.imageTintList = ColorStateList.valueOf(0xffd84b4b.toInt())
+            }
+            is AsrSessionController.State.Finalizing -> {
+                space.mainText.setText(R.string.asr_finalizing)
+                space.img.imageTintList = ColorStateList.valueOf(theme.genericActiveBackgroundColor)
+            }
             is AsrSessionController.State.Recording -> {
                 space.mainText.setText(R.string.asr_space_listening)
                 space.img.imageTintList = ColorStateList.valueOf(0xffd84b4b.toInt())

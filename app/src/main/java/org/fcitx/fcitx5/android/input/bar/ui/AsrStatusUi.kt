@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.widget.ImageView
 import org.fcitx.fcitx5.android.R
@@ -54,6 +55,7 @@ class AsrStatusUi(override val ctx: Context, theme: Theme) : Ui {
         textSize = 16f
         gravity = Gravity.CENTER
         setSingleLine()
+        ellipsize = TextUtils.TruncateAt.END
     }
 
     override val root = constraintLayout {
@@ -77,6 +79,24 @@ class AsrStatusUi(override val ctx: Context, theme: Theme) : Ui {
         title.setText(R.string.asr_listening)
         hint.setText(R.string.asr_tap_to_finish)
         microphone.contentDescription = ctx.getString(R.string.asr_listening)
+    }
+
+    fun showConnecting() {
+        title.setText(R.string.asr_connecting)
+        hint.setText(R.string.asr_tap_to_cancel)
+        microphone.contentDescription = ctx.getString(R.string.asr_connecting)
+    }
+
+    fun showStreaming(preview: String) {
+        title.setText(R.string.asr_streaming)
+        hint.text = preview.ifEmpty { ctx.getString(R.string.asr_tap_to_finish) }
+        microphone.contentDescription = ctx.getString(R.string.asr_streaming)
+    }
+
+    fun showFinalizing(preview: String) {
+        title.setText(R.string.asr_finalizing)
+        hint.text = preview.ifEmpty { ctx.getString(R.string.asr_tap_to_cancel) }
+        microphone.contentDescription = ctx.getString(R.string.asr_finalizing)
     }
 
     fun showRecognizing() {

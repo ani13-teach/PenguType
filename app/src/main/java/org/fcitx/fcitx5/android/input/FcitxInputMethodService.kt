@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputType
+import android.text.Spanned
 import android.util.LruCache
 import android.util.Size
 import android.view.KeyCharacterMap
@@ -26,6 +27,8 @@ import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InlineSuggestionsRequest
 import android.view.inputmethod.InlineSuggestionsResponse
 import android.view.inputmethod.InputMethodSubtype
@@ -48,7 +51,9 @@ import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.asr.AsrHistoryRepository
+import org.fcitx.fcitx5.android.asr.AsrSettings
 import org.fcitx.fcitx5.android.asr.AsrSessionController
+
 import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.FcitxAPI
 import org.fcitx.fcitx5.android.core.FcitxEvent
@@ -58,6 +63,7 @@ import org.fcitx.fcitx5.android.core.KeyStates
 import org.fcitx.fcitx5.android.core.KeySym
 import org.fcitx.fcitx5.android.core.ScancodeMapping
 import org.fcitx.fcitx5.android.core.SubtypeManager
+import org.fcitx.fcitx5.android.core.TextFormatFlag
 import org.fcitx.fcitx5.android.daemon.FcitxConnection
 import org.fcitx.fcitx5.android.daemon.FcitxDaemon
 import org.fcitx.fcitx5.android.data.InputFeedbacks
@@ -144,6 +150,13 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private val inlineSuggestions by prefs.keyboard.inlineSuggestions
     private val ignoreSystemCursor by prefs.advanced.ignoreSystemCursor
 
+    private var editorEpoch = 0L
+    private var asrEditor: InputConnection? = null
+    private var asrEditorEpoch = -1L
+    private var speechDraft: SpeechDraftSession? = null
+    private var speechFcitxIsolated = false
+    private var streamHistoryRecorded = false
+
     private val asrHistory by lazy { AsrHistoryRepository(this) }
     private val asrController by lazy {
         AsrSessionController(
@@ -151,25 +164,67 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             scope = lifecycleScope,
             onStateChanged = { state -> inputView?.onAsrStateChanged(state) },
             onResult = { text, audioDurationMs, requestDurationMs ->
-                commitText(text)
-                lifecycleScope.launch {
-                    asrHistory.add(text, audioDurationMs, requestDurationMs)
+                if (asrEditorEpoch == editorEpoch && asrEditor === currentInputConnection) {
+                    commitText(text)
+                    lifecycleScope.launch {
+                        asrHistory.add(text, audioDurationMs, requestDurationMs)
+                    }
                 }
+                asrEditor = null
             },
             onError = { message ->
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            },
+            onStreamReady = ::beginSpeechDraft,
+            onPartial = ::updateSpeechDraft,
+            onSentence = ::commitSpeechSentence,
+            onStreamFinished = { text, audioDurationMs, requestDurationMs ->
+                releaseSpeechDraft()
+                asrEditor = null
+                if (text.isNotBlank() && !streamHistoryRecorded) {
+                    streamHistoryRecorded = true
+                    lifecycleScope.launch {
+                        asrHistory.add(text, audioDurationMs, requestDurationMs)
+                    }
+                }
             }
         )
     }
 
     fun startAsr() {
-        when (asrController.start()) {
+        // A second start must not overwrite the active stream's binding, even if settings changed.
+        if (asrController.state.isActive) return
+        val realtime = AsrSettings.provider(this) == AsrSettings.Provider.TencentRealtime
+        val ic = currentInputConnection
+        if (ic == null || selection.latest.start < 0 || selection.latest.end < 0 ||
+            currentInputEditorInfo?.isTypeNull() != false
+        ) {
+            Toast.makeText(this, R.string.asr_no_editor, Toast.LENGTH_LONG).show()
+            return
+        }
+        asrEditor = ic
+        asrEditorEpoch = editorEpoch
+        streamHistoryRecorded = false
+        val pending = if (realtime) SpeechDraftSession(
+            editorEpoch, ic, selection.latest.start, selection.latest.end
+        ) else null
+        speechDraft = pending
+        val result = asrController.start()
+        if (result != AsrSessionController.StartResult.Started && speechDraft === pending) {
+            speechDraft = null
+            asrEditor = null
+        }
+        when (result) {
             AsrSessionController.StartResult.Started -> Unit
             AsrSessionController.StartResult.Disabled -> {
                 Toast.makeText(this, R.string.asr_disabled, Toast.LENGTH_LONG).show()
             }
             AsrSessionController.StartResult.ApiKeyMissing -> {
-                Toast.makeText(this, R.string.asr_api_key_required, Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    this,
+                    if (realtime) R.string.asr_realtime_credentials_required else R.string.asr_api_key_required,
+                    Toast.LENGTH_LONG
+                ).show()
                 openAsrSettings()
             }
             AsrSessionController.StartResult.PermissionMissing -> {
@@ -183,7 +238,229 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     fun finishAsr() = asrController.finish()
 
-    fun cancelAsr() = asrController.cancel()
+    fun cancelAsr() {
+        speechDraft?.stopAccepting()
+        releaseSpeechDraft()
+        asrEditor = null
+        asrController.cancel()
+    }
+
+    private fun beginSpeechDraft(): Boolean {
+        val draft = speechDraft ?: return false
+        if (!draft.begin(editorEpoch, currentInputConnection)) return false
+        val ic = asrEditor ?: return false
+        // Preserve existing pinyin as text; subsequent Fcitx commits/preedit belong to the old engine.
+        if (!ic.finishComposingText()) {
+            if (composing.isNotEmpty()) {
+                draft.release()
+                cancelAsr()
+                return false
+            }
+            draft.usePreviewOnly()
+        }
+        speechFcitxIsolated = true
+        resetComposingState()
+        // Without styled reads we cannot prove draft ownership at cleanup time; use the bar preview.
+        val extracted = ic.getExtractedText(ExtractedTextRequest().apply {
+            flags = InputConnection.GET_TEXT_WITH_STYLES
+        }, 0)
+        if (extracted?.text !is Spanned &&
+            ic.getTextBeforeCursor(0, InputConnection.GET_TEXT_WITH_STYLES) !is Spanned
+        ) draft.usePreviewOnly()
+        draft.predict(SpeechDraftSession.Cursor(selection.latest.start, selection.latest.end, -1, -1))
+        postFcitxJob { focusOutIn() }
+        return true
+    }
+
+    private fun speechComposingSpan(text: Spanned): Pair<Int, Int> {
+        // Extracted styled text need not implement Spannable. Inspect public composing flags
+        // instead of BaseInputConnection's private marker, which some editors do not preserve.
+        val spans = text.getSpans(0, text.length, Any::class.java).filter {
+            text.getSpanFlags(it) and Spanned.SPAN_COMPOSING != 0
+        }
+        return if (spans.isEmpty()) -1 to -1 else
+            spans.minOf { text.getSpanStart(it) } to spans.maxOf { text.getSpanEnd(it) }
+    }
+
+    /** Require both the original span and its exact text before replacing/removing our draft. */
+    private fun ownsSpeechSpan(draft: SpeechDraftSession, ic: InputConnection): Boolean {
+        if (draft.editorEpoch != editorEpoch || draft.editor !== currentInputConnection ||
+            composing.isEmpty() || composingText.toString() != draft.draft
+        ) return false
+        val extracted = ic.getExtractedText(ExtractedTextRequest().apply {
+            flags = InputConnection.GET_TEXT_WITH_STYLES
+        }, 0)
+        val text = extracted?.text as? Spanned
+        if (text != null) {
+            val (start, end) = speechComposingSpan(text)
+            val offset = extracted?.startOffset ?: return false
+            return start >= 0 && end > start && draft.ownsSpan(
+                editorEpoch, currentInputConnection, composing.start,
+                offset + start, offset + end,
+                text.subSequence(start, end).toString()
+            )
+        }
+        // Editors may omit extracted text but still expose styled text immediately before cursor.
+        if (selection.latest.start != composing.end || selection.latest.isNotEmpty()) return false
+        val before = ic.getTextBeforeCursor(draft.draft.length, InputConnection.GET_TEXT_WITH_STYLES)
+            as? Spanned ?: return false
+        val (start, end) = speechComposingSpan(before)
+        return start == 0 && end == before.length && draft.ownsSpan(
+            editorEpoch, currentInputConnection, composing.start,
+            composing.end - before.length + start, composing.end - before.length + end,
+            before.toString()
+        )
+    }
+
+    private fun speechSelectionUnchanged(ic: InputConnection): Boolean {
+        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0) ?: return true
+        if (extracted.selectionStart < 0 || extracted.selectionEnd < 0) return true
+        val start = extracted.startOffset + extracted.selectionStart
+        val end = extracted.startOffset + extracted.selectionEnd
+        if (selection.latest.rangeEquals(start, end)) return true
+        // Catch an application edit even if its onUpdateSelection callback is still queued.
+        selection.resetTo(start, end)
+        releaseSpeechDraft(preserveSelection = true)
+        cancelAsr()
+        return false
+    }
+
+    private fun predictSpeechCursor(draft: SpeechDraftSession, start: Int, end: Int = start,
+                                    composingStart: Int = -1, composingEnd: Int = -1) {
+        selection.predict(start, end)
+        draft.predict(SpeechDraftSession.Cursor(start, end, composingStart, composingEnd))
+    }
+
+    private fun updateSpeechDraft(text: String) {
+        val draft = speechDraft ?: return
+        if (!draft.isBound(editorEpoch, currentInputConnection)) return
+        val ic = asrEditor ?: return
+        if (!speechSelectionUnchanged(ic)) return
+        if (draft.ownsDraft && !ownsSpeechSpan(draft, ic)) {
+            abandonSpeechDraft()
+            return
+        }
+        val last = selection.latest
+        draft.partial(text) { partial ->
+            val start = if (draft.ownsDraft) composing.start else last.start
+            val formatted = if (partial.isEmpty()) FormattedText.Empty else FormattedText(
+                arrayOf(partial), intArrayOf(TextFormatFlag.Underline.flag), partial.length
+            )
+            ic.beginBatchEdit()
+            try {
+                predictSpeechCursor(draft, start + partial.length,
+                    composingStart = if (partial.isEmpty()) -1 else start,
+                    composingEnd = if (partial.isEmpty()) -1 else start + partial.length)
+                if (!ic.setComposingText(formatted.toSpannedString(highlightColor), 1)) {
+                    // Don't restore a rejected composing region or guess which text an InputFilter kept.
+                    draft.rejectPrediction()
+                    selection.resetTo(last.start, last.end)
+                    if (draft.ownsDraft) cancelAsr()
+                    resetComposingState()
+                    false
+                } else {
+                    if (partial.isEmpty()) resetComposingState()
+                    else {
+                        composing.update(start, start + partial.length)
+                        composingText = formatted
+                    }
+                    true
+                }
+            } finally {
+                ic.endBatchEdit()
+            }
+        }
+    }
+
+    private fun commitSpeechSentence(text: String): Boolean {
+        val draft = speechDraft ?: return false
+        if (!draft.isBound(editorEpoch, currentInputConnection)) return false
+        val ic = asrEditor ?: return false
+        if (!speechSelectionUnchanged(ic)) return false
+        if (draft.ownsDraft && !ownsSpeechSpan(draft, ic)) {
+            abandonSpeechDraft()
+            return false
+        }
+        val success = draft.sentence(text, commit = { sentence ->
+            val last = selection.latest
+            val start = if (draft.ownsDraft) composing.start else last.start
+            ic.beginBatchEdit()
+            try {
+                predictSpeechCursor(draft, start + sentence.length)
+                // Always use commitText here, including when partial equals final, and check success.
+                if (ic.commitText(sentence, 1)) {
+                    resetComposingState()
+                    true
+                } else {
+                    draft.rejectPrediction()
+                    selection.resetTo(last.start, last.end)
+                    false
+                }
+            } finally {
+                ic.endBatchEdit()
+            }
+        }, clear = { clearSpeechDraft(draft) })
+        if (!success && draft.ready) cancelAsr()
+        return success
+    }
+
+    private fun clearSpeechDraft(draft: SpeechDraftSession, preserveSelection: Boolean = false): Boolean {
+        if (!draft.ownsDraft) return true
+        val ic = asrEditor ?: return false
+        if (!ownsSpeechSpan(draft, ic)) return false
+        val start = composing.start
+        val end = composing.end
+        val last = selection.latest
+        val savedStart = last.start
+        val savedEnd = last.end
+        predictSpeechCursor(draft, start)
+        if (!ic.setComposingText("", 1)) {
+            draft.rejectPrediction()
+            selection.resetTo(savedStart, savedEnd)
+            return false
+        }
+        resetComposingState()
+        if (!ic.finishComposingText()) return false
+        if (preserveSelection) {
+            fun afterRemoval(position: Int) = when {
+                position <= start -> position
+                position >= end -> position - (end - start)
+                else -> start
+            }
+            val targetStart = afterRemoval(savedStart)
+            val targetEnd = afterRemoval(savedEnd)
+            predictSpeechCursor(draft, targetStart, targetEnd)
+            if (!ic.setSelection(targetStart, targetEnd)) {
+                draft.rejectPrediction()
+                selection.resetTo(start)
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun abandonSpeechDraft() {
+        // The editor altered the span/text. Never manufacture a span over someone else's content.
+        resetComposingState()
+        speechDraft?.release()
+        cancelAsr()
+    }
+
+    private fun releaseSpeechDraft(preserveSelection: Boolean = false) {
+        val draft = speechDraft ?: return
+        val wasReady = draft.ready
+        draft.stopAccepting()
+        clearSpeechDraft(draft, preserveSelection)
+        draft.release()
+        speechDraft = null
+        if (wasReady) resetComposingState()
+        if (speechFcitxIsolated) {
+            lifecycleScope.launch {
+                postFcitxJob { focusOutIn() }.join()
+                if (speechDraft?.ready != true) speechFcitxIsolated = false
+            }
+        }
+    }
 
     fun openAsrSettings() {
         AppUtil.launchMainToAsr(this)
@@ -200,6 +477,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         setInputView(newInputView)
         inputDeviceMgr.setInputView(newInputView)
         inputView = newInputView
+        newInputView.onAsrStateChanged(asrController.state)
         return newInputView
     }
 
@@ -278,6 +556,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     private fun handleFcitxEvent(event: FcitxEvent<*>) {
+        if (speechFcitxIsolated && (event is FcitxEvent.CommitStringEvent ||
+                    event is FcitxEvent.ClientPreeditEvent || event is FcitxEvent.DeleteSurroundingEvent ||
+                    event is FcitxEvent.KeyEvent)) return
         when (event) {
             is FcitxEvent.CommitStringEvent -> {
                 commitText(event.data.text, event.data.cursor)
@@ -428,7 +709,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         }
     }
 
-    fun performReturnAction() = handleReturnKey()
+    fun performReturnAction() {
+        if (asrController.state.isActive) cancelAsr()
+        handleReturnKey()
+    }
 
     private fun handleReturnKey() {
         currentInputEditorInfo.run {
@@ -471,6 +755,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     fun commitText(text: String, cursor: Int = -1) {
+        if (speechDraft != null) cancelAsr()
         val ic = currentInputConnection ?: return
         // when composing text equals commit content, finish composing text as-is
         if (composing.isNotEmpty() && composingText.toString() == text) {
@@ -536,6 +821,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     fun deleteSelection() {
+        if (asrController.state.isActive) cancelAsr()
         val lastSelection = selection.latest
         if (lastSelection.isEmpty()) return
         selection.predict(lastSelection.start)
@@ -548,6 +834,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         ctrl: Boolean = false,
         shift: Boolean = false
     ) {
+        if (asrController.state.isActive) cancelAsr()
         var metaState = 0
         if (alt) metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
         if (ctrl) metaState = metaState or KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
@@ -564,6 +851,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     fun applySelectionOffset(offsetStart: Int, offsetEnd: Int = 0) {
+        if (asrController.state.isActive) cancelAsr()
         val lastSelection = selection.latest
         currentInputConnection?.also {
             val start = max(lastSelection.start + offsetStart, 0)
@@ -575,6 +863,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     fun cancelSelection() {
+        if (asrController.state.isActive) cancelAsr()
         val lastSelection = selection.latest
         if (lastSelection.isEmpty()) return
         val end = lastSelection.end
@@ -696,6 +985,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (asrController.state.isActive) cancelAsr()
         // request to show floating CandidatesView when pressing physical keyboard
         if (inputDeviceMgr.evaluateOnKeyDown(event, this)) {
             postFcitxJob {
@@ -707,6 +997,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (asrController.state.isActive) cancelAsr()
         return forwardKeyEvent(event) || super.onKeyUp(keyCode, event)
     }
 
@@ -714,6 +1005,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     // it's needed because editors still use it even on API 36
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onViewClicked(focusChanged: Boolean) {
+        if (asrController.state.isActive) cancelAsr()
         super.onViewClicked(focusChanged)
         inputDeviceMgr.evaluateOnViewClicked(this)
     }
@@ -778,6 +1070,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
+        // Android may already expose the new InputConnection here. Invalidate before cleanup.
+        editorEpoch++
+        cancelAsr()
         // update selection as soon as possible
         // sometimes when restarting input, onUpdateSelection happens before onStartInput, and
         // initialSel{Start,End} is outdated. but it's the client app's responsibility to send
@@ -841,6 +1136,27 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         // onUpdateSelection can left behind when user types quickly enough, eg. long press backspace
         cursorUpdateIndex += 1
         Timber.d("onUpdateSelection: old=[$oldSelStart,$oldSelEnd] new=[$newSelStart,$newSelEnd] cand=[$candidatesStart,$candidatesEnd]")
+        val speech = speechDraft
+        if (speech != null) {
+            val cursor = SpeechDraftSession.Cursor(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+            when (speech.cursorAction(cursor,
+                selection.latest.rangeEquals(newSelStart, newSelEnd) ||
+                    selection.current.rangeEquals(newSelStart, newSelEnd))) {
+                SpeechDraftSession.CursorAction.Accept -> {
+                    // Program-generated callbacks are acknowledgements, not user edits.
+                    // Never restore a dropped speech span through the pinyin cursor path.
+                    selection.consume(newSelStart, newSelEnd)
+                }
+                SpeechDraftSession.CursorAction.Cancel -> {
+                    // Delete only a span still verifiable in this editor, then restore the user's cursor.
+                    selection.resetTo(newSelStart, newSelEnd)
+                    releaseSpeechDraft(preserveSelection = true)
+                    cancelAsr()
+                }
+            }
+            inputView?.updateSelection(newSelStart, newSelEnd)
+            return
+        }
         handleCursorUpdate(
             newSelStart,
             newSelEnd,
@@ -1029,6 +1345,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
      * Also updates internal composing state of [FcitxInputMethodService].
      */
     fun finishComposing() {
+        if (speechDraft != null) cancelAsr()
         val ic = currentInputConnection ?: return
         if (composing.isEmpty()) return
         composing.clear()
@@ -1102,11 +1419,13 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         Timber.d("onFinishInputView: finishingInput=$finishingInput")
+        val wasSpeech = speechDraft?.ready == true
         if (this::decorView.isInitialized) cancelAsr()
         decorLocationUpdated = false
         inputDeviceMgr.onFinishInputView()
         currentInputConnection?.apply {
-            finishComposingText()
+            // Failed/lost speech spans cannot safely be promoted to committed text on hide.
+            if (!wasSpeech) finishComposingText()
             monitorCursorAnchor(false)
         }
         resetComposingState()
@@ -1119,6 +1438,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onFinishInput() {
         Timber.d("onFinishInput")
+        cancelAsr()
+        editorEpoch++
         postFcitxJob {
             focus(false)
         }
@@ -1126,6 +1447,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onUnbindInput() {
+        editorEpoch++
+        cancelAsr()
         cachedKeyEvents.evictAll()
         cachedKeyEventIndex = 0
         cursorUpdateIndex = 0

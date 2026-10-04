@@ -30,15 +30,26 @@ class SymbolGridKeyUi(
         layoutParams = ViewGroup.LayoutParams(matchParent, matchParent)
     }
 
-    fun bind(item: String, keyActionListener: KeyActionListener) {
+    fun bind(
+        item: String,
+        keyActionListener: KeyActionListener,
+        onLongClick: (View) -> Unit
+    ) {
         root.isEnabled = true
         root.mainText.text = item
         root.setOnClickListener {
             keyActionListener.onKeyAction(CommitAction(item), Source.Keyboard)
         }
+        root.setOnLongClickListener {
+            onLongClick(it)
+            true
+        }
     }
 
     fun clear() {
         root.setOnClickListener(null)
+        root.setOnLongClickListener(null)
+        root.isClickable = false
+        root.isLongClickable = false
     }
 }

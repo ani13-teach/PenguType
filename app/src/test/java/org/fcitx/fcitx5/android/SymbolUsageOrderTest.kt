@@ -3,37 +3,42 @@
  */
 package org.fcitx.fcitx5.android
 
-import org.fcitx.fcitx5.android.input.picker.SymbolUsageOrder
+import org.fcitx.fcitx5.android.input.picker.SymbolCommonState
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SymbolUsageOrderTest {
 
-    private val fallback = listOf("@", "？", "。", "Σ")
-
     @Test
     fun frequencyWinsOverRecency() {
-        val history = listOf("。", "？", "？", "。", "？", "@")
-
-        assertEquals(listOf("？", "。", "@", "Σ"), SymbolUsageOrder.build(history, fallback))
+        val state = SymbolCommonState.fromLegacy(listOf("。", "？", "？", "。", "？", "@"), emptyList())
+        assertEquals(listOf("？", "。", "@"), state.automaticItems())
     }
 
     @Test
     fun recencyBreaksFrequencyTies() {
-        val history = listOf("@", "。", "？", "@", "。", "？")
-
-        assertEquals(listOf("？", "。", "@", "Σ"), SymbolUsageOrder.build(history, fallback))
+        val state = SymbolCommonState.fromLegacy(listOf("@", "。", "？", "@", "。", "？"), emptyList())
+        assertEquals(listOf("？", "。", "@"), state.automaticItems())
     }
 
     @Test
-    fun simulatedSignalsProduceFrequencyOrder() {
-        val history = listOf("@", "。", "、", "@", "。", "@")
-
-        assertEquals(listOf("@", "。", "、", "？", "Σ"), SymbolUsageOrder.build(history, fallback))
+    fun defaultPinsKeepTheirOrderRegardlessOfUsage() {
+        val defaults = listOf("@", "？", "。", "Σ")
+        val state = SymbolCommonState.fromLegacy(listOf("。", "。", "@", "、"), defaults)
+        assertEquals(defaults, state.pinned)
+        assertEquals(listOf("、"), state.automaticItems())
     }
 
     @Test
-    fun fallbackOrderIsStableForUnusedSymbols() {
-        assertEquals(fallback, SymbolUsageOrder.build(emptyList(), fallback))
+    fun unusedSymbolsAreNotArtificiallyAddedToAutomaticSection() {
+        val state = SymbolCommonState(pinned = listOf("。", "？"))
+        assertEquals(emptyList<String>(), state.automaticItems())
+        assertEquals(emptyMap<String, Any>(), state.usage)
+    }
+
+    @Test
+    fun equalAndBackwardsTimestampsStillPreserveClickOrder() {
+        val state = SymbolCommonState().recordUse("@", 10).recordUse("#", 10).recordUse("$", 1)
+        assertEquals(listOf("$", "#", "@"), state.automaticItems())
     }
 }

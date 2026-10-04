@@ -210,8 +210,8 @@ class InputView(
     private var consumeAsrTap = false
 
     private fun updateAsrState(state: AsrSessionController.State) {
-        asrRecording = state is AsrSessionController.State.Recording
-        asrActive = asrRecording || state is AsrSessionController.State.Recognizing
+        asrRecording = state.isRecording
+        asrActive = state.isActive
         keyboardWindow.onAsrStateChanged(state)
         kawaiiBar.onAsrStateChanged(state)
         kawaiiBar.view.updateLayoutParams {

@@ -93,8 +93,8 @@ object PickerData {
     )
 
     /**
-     * Symbols that are always available in the Common category. The usage history
-     * can promote these and other pressed symbols above this fallback order.
+     * Default pins for the Common category on first use. Users can unpin or hide them;
+     * subsequent usage only changes the independent automatic section.
      */
     val CommonSymbols: List<String> = listOf(
         "，", "。", "？", "！", ":", "、", "……", "—",

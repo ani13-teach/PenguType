@@ -83,10 +83,38 @@ Discuss on Telegram: [@fcitx5_android_group](https://t.me/fcitx5_android_group) 
 
 ### Dependencies
 
-- Android SDK Platform & Build-Tools 35.
-- Android NDK (Side by side) 25 & CMake 3.22.1, they can be installed using SDK Manager in Android Studio or `sdkmanager` command line.
-- [KDE/extra-cmake-modules](https://github.com/KDE/extra-cmake-modules)
+- On this Windows workspace, Gradle is run with JDK 21. The source Java target in `Versions.kt` is separate from the Gradle runtime JDK.
+- Android SDK Platform 36 & Build-Tools 36.1.0.
+- Android NDK (Side by side) 28.0.13004108 & CMake 3.31.6 (including Ninja). Install SDK components using Android Studio's SDK Manager or `sdkmanager`.
+- [KDE/extra-cmake-modules](https://github.com/KDE/extra-cmake-modules) (**ECM**, required by the native build). The `ECM_DIR` environment variable must point to the directory containing `ECMConfig.cmake` if ECM is not in the default system location.
 - GNU Gettext >= 0.20 (for `msgfmt` binary; or install `appstream` if you really have to use gettext <= 0.19.)
+
+Default Android tool versions are recorded in [Versions.kt](build-logic/convention/src/main/kotlin/Versions.kt); build overrides may select different versions.
+
+### Local Windows debug build
+
+The current workspace is `C:/Users/jch/fcitx`, and this source checkout is its `project` directory. Existing dependencies are available at:
+
+- JDK: `C:/DevTools/jdk-21`
+- Android SDK: `C:/Android/Sdk`
+- ECM config: `../tools/ecm/share/ECM/cmake/ECMConfig.cmake`
+- Gettext executables: `../tools/gettext/bin/`
+
+From Bash / Git Bash:
+
+```bash
+cd 'C:/Users/jch/fcitx/project'
+export JAVA_HOME='C:/DevTools/jdk-21'
+export ANDROID_HOME='C:/Android/Sdk'
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+export ECM_DIR='C:/Users/jch/fcitx/tools/ecm/share/ECM/cmake'
+export PATH="/c/Users/jch/fcitx/tools/gettext/bin:$PATH"
+./gradlew :app:assembleDebug -PbuildABI=arm64-v8a --offline --console=plain
+```
+
+`--offline` requires dependencies already present in the Gradle cache. Output is under `app/build/outputs/apk/debug/`; read `output-metadata.json` for the actual APK filename. The debug application ID is `org.fcitx.fcitx5.android.debug`.
+
+The arm64-v8a debug build and APK signature verification succeeded on 2026-10-03. Packaging is not a substitute for testing realtime ASR and microphone echo suppression on a phone. See the [workspace README](../README.md) for local environment details.
 
 ### How to set up development environment
 
@@ -148,6 +176,10 @@ The current recommended versions are recorded in [Versions.kt](build-logic/conve
 </details>
 
 ### Trouble-shooting
+
+- CMake cannot find `ECMConfig.cmake` / `ecm-config.cmake`.
+
+    ECM is required by the native libraries. On Windows, `FindECM.cmake` defaults to `C:/msys64/ucrt64/share/ECM/cmake` unless `ECM_DIR` is set in the build environment. For this workspace, use `ECM_DIR=C:/Users/jch/fcitx/tools/ecm/share/ECM/cmake`; the file already exists there, so reinstalling ECM is not necessary. Kotlin-only compilation may pass without exercising this dependency; `assembleDebug` also builds/packages native libraries.
 
 - Android Studio indexing takes forever to complete and cosumes a lot of memory.
 
