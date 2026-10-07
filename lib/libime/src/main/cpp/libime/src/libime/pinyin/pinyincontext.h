@@ -19,6 +19,7 @@
 #include <libime/core/languagemodel.h>
 #include <libime/core/lattice.h>
 #include <libime/pinyin/libimepinyin_export.h>
+#include <libime/pinyin/pinyinlearning.h>
 #include "libime/core/historybigram.h"
 
 namespace libime {
@@ -61,6 +62,15 @@ public:
     const std::unordered_set<std::string> &candidatesToCursorSet() const;
     void select(size_t idx);
     void selectCandidatesToCursor(size_t idx);
+    // Personalization keeps complete consumption first and ranks only within an
+    // equal consumed range, using normalized path scores (see feature.baseScore).
+    // An empty provider or a group with all-zero bonuses preserves its old order.
+    // Returned SentenceResult scores and lattice paths are never rewritten.
+    void setCandidateScoreProvider(PinyinCandidateScoreProvider provider);
+    PinyinCandidateFeature candidateFeatureToCursor(size_t idx) const;
+    void selectCandidatesToCursor(size_t idx, PinyinSelectionIntent intent,
+                                  const PinyinCandidateFeature &shownDefault);
+    std::vector<PinyinLearningSpan> learningSpans() const;
     void cancel();
     bool cancelTill(size_t pos);
 
@@ -76,6 +86,9 @@ public:
      */
     void selectCustom(size_t inputLength, std::string_view segment,
                       std::string_view encodedPinyin = "");
+    void selectCustom(size_t inputLength, std::string_view segment,
+                      std::string_view encodedPinyin, PinyinSelectionIntent intent,
+                      const PinyinCandidateFeature &shownDefault);
 
     /// Whether the input is fully selected.
     bool selected() const;
@@ -123,6 +136,7 @@ public:
 
     /// Add the selected part to history if selected() == true.
     void learn();
+    void learn(const PinyinLearnOptions &options);
 
     /// Return the position of last pinyin. E.g. 你h|ao, return the offset
     /// before h.

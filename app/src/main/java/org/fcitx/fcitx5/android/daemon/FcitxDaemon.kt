@@ -43,7 +43,16 @@ object FcitxDaemon {
     private val realFcitx by lazy { Fcitx(appContext) }
 
     // don't leak fcitx instance
-    private val fcitxImpl by lazy { object : FcitxAPI by realFcitx {} }
+    private val fcitxImpl by lazy {
+        object : FcitxAPI by realFcitx {
+            override suspend fun updatePersonalizationContext(
+                editorEpoch: Long,
+                revision: Long,
+                leftText: String,
+                reliable: Boolean
+            ) = realFcitx.updatePersonalizationContext(editorEpoch, revision, leftText, reliable)
+        }
+    }
 
     private fun mkConnection(name: String) = object : FcitxConnection {
 

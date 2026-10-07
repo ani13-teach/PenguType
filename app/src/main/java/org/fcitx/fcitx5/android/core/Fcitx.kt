@@ -171,6 +171,12 @@ class Fcitx(private val context: Context) : FcitxAPI, FcitxLifecycleOwner {
     override suspend fun setCapFlags(flags: CapabilityFlags) =
         withFcitxContext { setCapabilityFlags(flags.toLong()) }
 
+    override suspend fun updatePersonalizationContext(
+        editorEpoch: Long, revision: Long, leftText: String, reliable: Boolean
+    ) = withFcitxContext {
+        JNI.updatePersonalizationContext(editorEpoch, revision, leftText, reliable)
+    }
+
     override suspend fun statusArea(): Array<Action> =
         withFcitxContext { getFcitxStatusAreaActions() ?: emptyArray() }
 
@@ -354,6 +360,11 @@ class Fcitx(private val context: Context) : FcitxAPI, FcitxLifecycleOwner {
 
         @JvmStatic
         external fun setCapabilityFlags(flags: Long)
+
+        @JvmStatic
+        external fun updatePersonalizationContext(
+            editorEpoch: Long, revision: Long, leftText: String, reliable: Boolean
+        )
 
         @JvmStatic
         external fun getFcitxStatusAreaActions(): Array<Action>?

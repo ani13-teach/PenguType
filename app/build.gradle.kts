@@ -38,6 +38,12 @@ android {
         resValues = true
     }
 
+    // Source builds must package externalNativeBuild outputs, not stale JNI copies.
+    // Keep the checked-in binaries available only for the explicit prebuilt mode.
+    if (System.getenv("FCITX_USE_PREBUILT_APK") != "1") {
+        sourceSets.getByName("main").jniLibs.setSrcDirs(emptyList<String>())
+    }
+
     buildTypes {
         release {
             // R8 currently strips input-view wiring that is resolved dynamically at runtime.

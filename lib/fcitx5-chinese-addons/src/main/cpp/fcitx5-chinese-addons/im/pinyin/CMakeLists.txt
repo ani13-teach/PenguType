@@ -1,6 +1,7 @@
 set(PINYIN_SOURCES
     pinyin.cpp
     customphrase.cpp
+    personalization.cpp
     symboldictionary.cpp
     workerthread.cpp
     pinyincandidate.cpp
@@ -8,6 +9,7 @@ set(PINYIN_SOURCES
 )
 
 add_fcitx5_addon(pinyin ${PINYIN_SOURCES})
+target_compile_features(pinyin PRIVATE cxx_std_17)
 target_link_libraries(pinyin Fcitx5::Core Fcitx5::Config LibIME::Pinyin Fcitx5::Module::Punctuation Fcitx5::Module::QuickPhrase Fcitx5::Module::Notifications Fcitx5::Module::Spell Fcitx5::Module::PinyinHelper Pthread::Pthread)
 
 if (TARGET Fcitx5::Module::LuaAddonLoader)

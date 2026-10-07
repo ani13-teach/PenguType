@@ -79,6 +79,13 @@ Matrix Room: https://matrix.to/#/#fcitx5-android:mozilla.org
 
 Discuss on Telegram: [@fcitx5_android_group](https://t.me/fcitx5_android_group) ([@fcitx5_android](https://t.me/fcitx5_android) originally)
 
+## 本地版本管理与默认授权
+
+- 当前版本名为 `0.0.1`，统一在 `build-logic/convention/src/main/kotlin/Versions.kt` 中维护 `baseVersionName` 和 `baseVersionCode`；默认 APK 版本名取该值，不再使用 Git 提交号。
+- 每批新的源码改动都必须自行更新版本号，默认递增补丁号（例如 `0.0.1` → `0.0.2`），并同步递增 `baseVersionCode`，保证同一 ABI 的安装版本码持续增加。一次任务涉及多个源码文件时统一升版一次；仅文档修改或无源码变更的重复打包不要求升版。
+- 用户已默认授权每次版本号更新，无需再次征求授权；若用户当次明确指定版本名，以该要求为准，但安装版本码仍须递增。
+- 正式打包沿用最近交付正式版的既有签名，不生成或替换签名密钥，不将签名凭据写入源码或日志。当前签名标识见 `../release-signing/arm64-release-20261007-093350/SIGNING-IDENTITY.txt`。
+
 ## Build
 
 ### Dependencies

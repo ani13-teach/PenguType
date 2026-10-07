@@ -156,6 +156,38 @@ PinyinAbstractCandidateWord::PinyinAbstractCandidateWord(size_t selectLength,
 
 PinyinAbstractCandidateWord::~PinyinAbstractCandidateWord() = default;
 
+namespace {
+
+bool sameCandidateFeature(const libime::PinyinCandidateFeature &lhs,
+                          const libime::PinyinCandidateFeature &rhs) {
+    return lhs.input == rhs.input && lhs.text == rhs.text &&
+           lhs.encodedPinyin == rhs.encodedPinyin && lhs.kind == rhs.kind &&
+           lhs.from == rhs.from && lhs.to == rhs.to;
+}
+
+} // namespace
+
+libime::PinyinSelectionIntent
+PinyinAbstractCandidateWord::selectionIntent() const {
+    if (!candidateFeature_ || !shownDefault()) {
+        return libime::PinyinSelectionIntent::Passive;
+    }
+    if (sameCandidateFeature(*candidateFeature_, *shownDefault())) {
+        return libime::PinyinSelectionIntent::ExplicitDefault;
+    }
+    return libime::PinyinSelectionIntent::ExplicitAlternative;
+}
+
+void PinyinCandidateList::refreshShownDefault() {
+    shownDefault->reset();
+    if (toBulk()->totalSize() > 0) {
+        if (const auto *first = dynamic_cast<const PinyinAbstractCandidateWord *>(
+                &toBulk()->candidateFromAll(0))) {
+            *shownDefault = first->candidateFeature();
+        }
+    }
+}
+
 StrokeCandidateWord::StrokeCandidateWord(PinyinEngine *engine, std::string hz,
                                          const std::string &py,
                                          size_t selectLength,
@@ -175,16 +207,40 @@ void StrokeCandidateWord::select(InputContext *inputContext) const {
 
 CustomPhraseCandidateWord::CustomPhraseCandidateWord(
     PinyinEngine *engine, size_t selectLength, CandidateOrder order,
-    std::string value, std::string customPhraseString)
+    std::string value, std::string customPhraseString,
+    std::optional<libime::PinyinCandidateFeature> feature)
     : PinyinAbstractCandidateWord(selectLength, order), engine_(engine),
       customPhraseString_(std::move(customPhraseString)) {
+    if (feature) {
+        setCandidateFeature(std::move(*feature));
+    }
     setText(Text(std::move(value)));
 }
 
 void CustomPhraseCandidateWord::select(InputContext *inputContext) const {
     auto *state = inputContext->propertyFor(&engine_->factory());
     auto &context = state->context_;
-    context.selectCustom(selectLength_, text().toString());
+    state->updatePersonalizationPrivacy(inputContext->capabilityFlags().testAny(
+        CapabilityFlag::PasswordOrSensitive));
+    const auto visibleDefault = shownDefault().value_or(
+        libime::PinyinCandidateFeature{});
+    if (candidateFeature_ && !state->personalizationBlocked()) {
+        // Decoder custom evidence is deliberately conservative without a
+        // pronunciation. Retain the displayed identity for custom-only learning.
+        auto intent = selectionIntent();
+        if (intent == libime::PinyinSelectionIntent::ExplicitAlternative &&
+            (!shownDefault() || shownDefault()->from != candidateFeature_->from ||
+             shownDefault()->to != candidateFeature_->to ||
+             shownDefault()->input != candidateFeature_->input)) {
+            intent = libime::PinyinSelectionIntent::Passive;
+        }
+        if (state->customLearning_.size() >= 16) {
+            state->customLearning_.erase(state->customLearning_.begin());
+        }
+        state->customLearning_.push_back({*candidateFeature_, intent});
+    }
+    context.selectCustom(selectLength_, text().toString(), "",
+                         selectionIntent(), visibleDefault);
     engine_->updateUI(inputContext);
 }
 
@@ -276,6 +332,11 @@ PinyinCandidateWord::PinyinCandidateWord(PinyinEngine *engine,
     : PinyinAbstractCandidateWord(selectLength, order), engine_(engine),
       inputContext_(inputContext), idx_(idx) {
     setText(std::move(text));
+    auto *state = inputContext_->propertyFor(&engine_->factory());
+    auto &context = state->context_;
+    if (idx_ < context.candidatesToCursor().size()) {
+        setCandidateFeature(context.candidateFeatureToCursor(idx_));
+    }
 }
 
 void PinyinCandidateWord::select(InputContext *inputContext) const {
@@ -287,7 +348,11 @@ void PinyinCandidateWord::select(InputContext *inputContext) const {
     if (idx_ >= context.candidatesToCursor().size()) {
         return;
     }
-    context.selectCandidatesToCursor(idx_);
+    state->updatePersonalizationPrivacy(inputContext->capabilityFlags().testAny(
+        CapabilityFlag::PasswordOrSensitive));
+    const auto visibleDefault = shownDefault().value_or(
+        libime::PinyinCandidateFeature{});
+    context.selectCandidatesToCursor(idx_, selectionIntent(), visibleDefault);
     engine_->updateUI(inputContext);
 }
 
@@ -394,7 +459,7 @@ std::vector<CandidateAction> PinyinActionableCandidateList::candidateActions(
         dynamic_cast<const PinyinAbstractCandidateWord *>(&candidate);
     if (canBeInsertedAsCustomPhrase(candidate) &&
         (!customPhrase || !customPhrase->isCustomPhrase() ||
-         customPhrase->order() != 0)) {
+         customPhrase->order() != 0 || customPhrase->softTemplate())) {
         CandidateAction action;
         action.setId(PINYIN_CUSTOMPHRASE);
         action.setText(_("Pin to top as custom phrase"));
@@ -440,7 +505,8 @@ void PinyinActionableCandidateList::triggerAction(
                 auto customPhraseString = insertable->customPhraseString();
                 if (!customPhraseString.empty()) {
                     engine_->deleteCustomPhrase(inputContext_,
-                                                customPhraseString);
+                                                customPhraseString,
+                                                customPhrase->candidateFeature());
                 }
             }
         }

@@ -12,6 +12,8 @@
 #include <fcitx/inputpanel.h>
 #include <fcitx/statusarea.h>
 #include <fcitx-utils/event.h>
+#include <fcitx-utils/utf8.h>
+#include <fcitx/surroundingtext.h>
 
 #include "androidfrontend.h"
 
@@ -366,6 +368,15 @@ AndroidFrontend::AndroidFrontend(Instance *instance)
 
 void AndroidFrontend::keyEvent(const Key &key, bool isRelease, const int timestamp) {
     if (!activeIC_) return;
+    // A soft-key press targets the active Android editor even if a lifecycle
+    // transition left its native context unfocused. Without restoring focus,
+    // InputContext rejects every key before the selected engine sees it and
+    // the fallback silently commits Latin letters despite the 拼音 label.
+    // Do not change the selected IME or capabilities, and leave physical keys
+    // and key releases governed by the normal focus lifecycle.
+    if (key.isVirtual() && !isRelease && !activeIC_->hasFocus()) {
+        activeIC_->focusIn();
+    }
     KeyEvent keyEvent(activeIC_, key, isRelease);
     activeIC_->keyEvent(keyEvent);
     if (!keyEvent.accepted()) {
@@ -444,11 +455,14 @@ void AndroidFrontend::focusInputContext(bool focus) {
     if (focus) {
         activeIC_->focusIn();
     } else {
+        invalidatePersonalizationContext(activeIC_);
         activeIC_->focusOut();
     }
 }
 
 void AndroidFrontend::activateInputContext(const int uid, const std::string &pkgName) {
+    // Neither the previously active UID nor an activated cached UID retains editor text.
+    invalidatePersonalizationContext(activeIC_);
     auto *ptr = icCache_.find(uid);
     if (ptr) {
         activeIC_ = dynamic_cast<AndroidInputContext *>(ptr->get());
@@ -458,6 +472,7 @@ void AndroidFrontend::activateInputContext(const int uid, const std::string &pkg
         icCache_.insert(uid, ic);
         ic->setFocusGroup(&focusGroup_);
     }
+    invalidatePersonalizationContext(activeIC_);
 }
 
 InputContext *AndroidFrontend::activeInputContext() const {
@@ -467,13 +482,50 @@ InputContext *AndroidFrontend::activeInputContext() const {
 void AndroidFrontend::deactivateInputContext(const int uid) {
     auto *ptr = icCache_.find(uid);
     if (!ptr) return;
+    invalidatePersonalizationContext(dynamic_cast<AndroidInputContext *>(ptr->get()));
+    invalidatePersonalizationContext(activeIC_);
     focusGroup_.setFocusedInputContext(nullptr);
     activeIC_ = nullptr;
 }
 
 void AndroidFrontend::setCapabilityFlags(uint64_t flag) {
     if (!activeIC_) return;
-    activeIC_->setCapabilityFlags(CapabilityFlags(flag));
+    const auto flags = CapabilityFlags(flag);
+    if (flags.testAny(CapabilityFlag::PasswordOrSensitive) ||
+        !flags.test(CapabilityFlag::SurroundingText)) {
+        invalidatePersonalizationContext(activeIC_);
+    }
+    activeIC_->setCapabilityFlags(flags);
+}
+
+void AndroidFrontend::invalidatePersonalizationContext(AndroidInputContext *ic) {
+    if (!ic) return;
+    ic->surroundingText().invalidate();
+    ic->updateSurroundingText();
+}
+
+void AndroidFrontend::updatePersonalizationContext(int64_t editorEpoch, int64_t revision,
+                                                  std::string leftText, bool reliable) {
+    if (editorEpoch < 0 || revision < 0 || editorEpoch < personalizationEpoch_ ||
+        (editorEpoch == personalizationEpoch_ && revision <= personalizationRevision_)) return;
+    if (editorEpoch != personalizationEpoch_) {
+        invalidatePersonalizationContext(activeIC_);
+        personalizationEpoch_ = editorEpoch;
+    }
+    personalizationRevision_ = revision;
+    if (!activeIC_) return;
+    const auto flags = activeIC_->capabilityFlags();
+    const auto length = leftText.empty() ? 0 : utf8::lengthValidated(leftText);
+    if (!reliable || flags.testAny(CapabilityFlag::PasswordOrSensitive) ||
+        !flags.test(CapabilityFlag::SurroundingText) || length == utf8::INVALID_LENGTH ||
+        length > 128) {
+        invalidatePersonalizationContext(activeIC_);
+        return;
+    }
+    activeIC_->surroundingText().setText(leftText, static_cast<unsigned int>(length),
+                                       static_cast<unsigned int>(length));
+    // This only sends the standard surrounding event. The engine chooses its next input boundary.
+    activeIC_->updateSurroundingText();
 }
 
 void AndroidFrontend::setCandidateListCallback(const CandidateListCallback &callback) {

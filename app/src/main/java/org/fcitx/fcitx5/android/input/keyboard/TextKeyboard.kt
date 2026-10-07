@@ -81,7 +81,7 @@ class TextKeyboard(
 
     val caps: ImageKeyView by lazy { findViewById(R.id.button_caps) }
     val backspace: ImageKeyView by lazy { findViewById(R.id.button_backspace) }
-    val lang: TextKeyView by lazy { findViewById(R.id.button_lang) }
+    val lang: LanguageKeyView by lazy { findViewById(R.id.button_lang) }
     val space: ImageTextKeyView by lazy { findViewById(R.id.button_space) }
     val `return`: ImageKeyView by lazy { findViewById(R.id.button_return) }
 
@@ -170,6 +170,7 @@ class TextKeyboard(
     private var spaceIdleLabel = ""
 
     override fun onInputMethodUpdate(ime: InputMethodEntry) {
+        lang.updateInputMethod(ime)
         spaceIdleLabel = buildString {
             append(ime.displayName)
             ime.subMode.run { label.ifEmpty { name.ifEmpty { null } } }?.let { append(" ($it)") }

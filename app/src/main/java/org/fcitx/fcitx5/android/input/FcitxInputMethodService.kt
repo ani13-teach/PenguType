@@ -45,15 +45,18 @@ import androidx.autofill.inline.v1.InlineSuggestionUi
 import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.asr.AsrHistoryRepository
 import org.fcitx.fcitx5.android.asr.AsrSettings
 import org.fcitx.fcitx5.android.asr.AsrSessionController
 
+import org.fcitx.fcitx5.android.core.CapabilityFlag
 import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.FcitxAPI
 import org.fcitx.fcitx5.android.core.FcitxEvent
@@ -150,7 +153,12 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private val inlineSuggestions by prefs.keyboard.inlineSuggestions
     private val ignoreSystemCursor by prefs.advanced.ignoreSystemCursor
 
-    private var editorEpoch = 0L
+    // Monotonic across service recreation while the native daemon remains alive.
+    private var editorEpoch = SystemClock.elapsedRealtimeNanos()
+    private var personalizationRevision = 0L
+    private var personalizationEditor: InputConnection? = null
+    private var personalizationReady = false
+    private var personalizationBarrierRevision = -1L
     private var asrEditor: InputConnection? = null
     private var asrEditorEpoch = -1L
     private var speechDraft: SpeechDraftSession? = null
@@ -209,6 +217,8 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             editorEpoch, ic, selection.latest.start, selection.latest.end
         ) else null
         speechDraft = pending
+        // Even a connecting draft must not expose editor context to the pinyin engine.
+        refreshPersonalizationContext()
         val result = asrController.start()
         if (result != AsrSessionController.StartResult.Started && speechDraft === pending) {
             speechDraft = null
@@ -521,11 +531,65 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
      * [postFcitxJob] ensures that operations are executed sequentially.
      */
     fun postFcitxJob(block: suspend FcitxAPI.() -> Unit): Job {
+        val snapshot = capturePersonalizationContext()
+        return enqueueFcitxJob {
+            sendPersonalizationContext(snapshot)
+            block()
+        }
+    }
+
+    private fun enqueueFcitxJob(block: suspend FcitxAPI.() -> Unit): Job {
         val job = fcitx.lifecycleScope.launch(start = CoroutineStart.LAZY) {
             fcitx.runOnReady(block)
         }
         jobs.trySend(job)
         return job
+    }
+
+    private suspend fun FcitxAPI.sendPersonalizationContext(snapshot: PersonalizationContextSnapshot) {
+        // A queued read is never allowed to revive a field which has already ended locally.
+        val valid = withContext(Dispatchers.Main.immediate) {
+            snapshot.reliable && snapshot.editorEpoch == editorEpoch &&
+                personalizationReady && personalizationEditor === currentInputConnection &&
+                !capabilityFlags.has(CapabilityFlag.Password) &&
+                !capabilityFlags.has(CapabilityFlag.Sensitive) &&
+                speechDraft == null && !speechFcitxIsolated
+        }
+        updatePersonalizationContext(snapshot.editorEpoch, snapshot.revision,
+            if (valid) snapshot.leftText else "", valid)
+    }
+
+    private fun refreshPersonalizationContext(): Job {
+        val snapshot = capturePersonalizationContext()
+        return enqueueFcitxJob { sendPersonalizationContext(snapshot) }
+    }
+
+    private fun capturePersonalizationContext(
+        selectionStart: Int = selection.latest.start,
+        selectionEnd: Int = selection.latest.end
+    ): PersonalizationContextSnapshot {
+        val epoch = editorEpoch
+        val revision = ++personalizationRevision
+        val ic = currentInputConnection
+        val allowed = personalizationReady && ic != null && ic === personalizationEditor &&
+            !capabilityFlags.has(CapabilityFlag.Password) &&
+            !capabilityFlags.has(CapabilityFlag.Sensitive) &&
+            capabilityFlags.has(CapabilityFlag.SurroundingText) &&
+            speechDraft == null && !speechFcitxIsolated
+        return PersonalizationContextSnapshot.capture(epoch, revision, selectionStart, selectionEnd,
+            if (composing.isEmpty()) -1 else composing.start,
+            if (composing.isEmpty()) -1 else composing.end, composingText.toString(), allowed) { request ->
+            // Older/uncooperative editors cannot prove the absolute coordinate of a bounded read.
+            // Fail closed instead of using extracted text, which may return the entire document.
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || ic == null) return@capture null
+            val surrounding = ic.getSurroundingText(request.before, request.after,
+                InputConnection.GET_TEXT_WITH_STYLES) ?: return@capture null
+            if (epoch != editorEpoch || ic !== currentInputConnection) return@capture null
+            val text = surrounding.text
+            val span = if (text is Spanned) speechComposingSpan(text) else -1 to -1
+            PersonalizationContextSnapshot.Window(text.toString(), surrounding.offset,
+                surrounding.selectionStart, surrounding.selectionEnd, span.first, span.second)
+        }
     }
 
     override fun onCreate() {
@@ -1019,6 +1083,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     private var firstBindInput = true
 
     override fun onBindInput() {
+        personalizationReady = false
+        personalizationEditor = null
+        editorEpoch++
         val uid = currentInputBinding.uid
         val pkgName = pkgNameCache.forUid(uid)
         Timber.d("onBindInput: uid=$uid pkg=$pkgName")
@@ -1072,6 +1139,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         // Android may already expose the new InputConnection here. Invalidate before cleanup.
         editorEpoch++
+        personalizationReady = false
+        personalizationEditor = null
+        // Invalidate before cancelAsr can enqueue any engine operation for this field.
+        refreshPersonalizationContext()
         cancelAsr()
         // update selection as soon as possible
         // sometimes when restarting input, onUpdateSelection happens before onStartInput, and
@@ -1086,7 +1157,12 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         Timber.d("onStartInput: initialSel=${selection.current}, restarting=$restarting")
         val isNullType = attribute.isTypeNull()
         // wait until InputContext created/activated
-        postFcitxJob {
+        val epoch = editorEpoch
+        val editor = currentInputConnection
+        val invalid = capturePersonalizationContext()
+        personalizationBarrierRevision = invalid.revision
+        val initialized = enqueueFcitxJob {
+            sendPersonalizationContext(invalid)
             if (restarting) {
                 // when input restarts in the same editor, focus out to clear previous state
                 focus(false)
@@ -1101,12 +1177,42 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 focus(true)
             }
         }
+        lifecycleScope.launch {
+            // No editor text is read until native invalidation and privacy flags have completed.
+            initialized.join()
+            if (initialized.isCancelled) return@launch
+            if (epoch == editorEpoch && editor === currentInputConnection &&
+                invalid.revision == personalizationBarrierRevision) {
+                personalizationEditor = editor
+                personalizationReady = true
+                refreshPersonalizationContext()
+            }
+        }
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         Timber.d("onStartInputView: restarting=$restarting")
-        postFcitxJob {
+        val flags = CapabilityFlags.fromEditorInfo(info)
+        capabilityFlags = flags
+        personalizationReady = false
+        val epoch = editorEpoch
+        val editor = currentInputConnection
+        val invalid = capturePersonalizationContext()
+        personalizationBarrierRevision = invalid.revision
+        val initialized = enqueueFcitxJob {
+            sendPersonalizationContext(invalid)
+            setCapFlags(flags)
             focus(true)
+        }
+        lifecycleScope.launch {
+            initialized.join()
+            if (initialized.isCancelled) return@launch
+            if (epoch == editorEpoch && editor === currentInputConnection &&
+                invalid.revision == personalizationBarrierRevision) {
+                personalizationEditor = editor
+                personalizationReady = true
+                refreshPersonalizationContext()
+            }
         }
         if (inputDeviceMgr.evaluateOnStartInputView(info, this)) {
             // because onStartInputView will always be called after onStartInput,
@@ -1155,8 +1261,13 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 }
             }
             inputView?.updateSelection(newSelStart, newSelEnd)
+            refreshPersonalizationContext()
             return
         }
+        // Verify callback coordinates before cursor/reset jobs. A predicted preedit acknowledgement
+        // keeps its reliable left context; a selection or stale coordinate publishes invalidity.
+        val snapshot = capturePersonalizationContext(newSelStart, newSelEnd)
+        enqueueFcitxJob { sendPersonalizationContext(snapshot) }
         handleCursorUpdate(
             newSelStart,
             newSelEnd,
@@ -1165,6 +1276,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             cursorUpdateIndex
         )
         inputView?.updateSelection(newSelStart, newSelEnd)
+        refreshPersonalizationContext()
     }
 
     private val contentSize = floatArrayOf(0f, 0f)
@@ -1419,6 +1531,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         Timber.d("onFinishInputView: finishingInput=$finishingInput")
+        personalizationReady = false
+        personalizationEditor = null
+        refreshPersonalizationContext()
         val wasSpeech = speechDraft?.ready == true
         if (this::decorView.isInitialized) cancelAsr()
         decorLocationUpdated = false
@@ -1429,8 +1544,23 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             monitorCursorAnchor(false)
         }
         resetComposingState()
-        postFcitxJob {
+        val epoch = editorEpoch
+        val editor = currentInputConnection
+        val invalid = capturePersonalizationContext()
+        personalizationBarrierRevision = invalid.revision
+        val finished = enqueueFcitxJob {
+            sendPersonalizationContext(invalid)
             focusOutIn()
+        }
+        if (!finishingInput) lifecycleScope.launch {
+            finished.join()
+            if (finished.isCancelled) return@launch
+            if (epoch == editorEpoch && editor === currentInputConnection &&
+                invalid.revision == personalizationBarrierRevision) {
+                personalizationEditor = editor
+                personalizationReady = true
+                refreshPersonalizationContext()
+            }
         }
         hideStatusIcon()
         showingDialog?.dismiss()
@@ -1438,8 +1568,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onFinishInput() {
         Timber.d("onFinishInput")
-        cancelAsr()
         editorEpoch++
+        personalizationReady = false
+        personalizationEditor = null
+        refreshPersonalizationContext()
+        cancelAsr()
         postFcitxJob {
             focus(false)
         }
@@ -1448,6 +1581,9 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onUnbindInput() {
         editorEpoch++
+        personalizationReady = false
+        personalizationEditor = null
+        refreshPersonalizationContext()
         cancelAsr()
         cachedKeyEvents.evictAll()
         cachedKeyEventIndex = 0

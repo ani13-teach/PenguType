@@ -5,6 +5,8 @@
 #ifndef FCITX5_ANDROID_ANDROIDFRONTEND_PUBLIC_H
 #define FCITX5_ANDROID_ANDROIDFRONTEND_PUBLIC_H
 
+#include <cstdint>
+
 #include <fcitx/text.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/candidateaction.h>
@@ -53,6 +55,9 @@ FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, deactivateInputContext,
 
 FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, setCapabilityFlags,
                              void(uint64_t))
+
+FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, updatePersonalizationContext,
+                             void(int64_t, int64_t, std::string, bool))
 
 FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, getCandidates,
                              std::vector<CandidateEntity>(const int, const int))

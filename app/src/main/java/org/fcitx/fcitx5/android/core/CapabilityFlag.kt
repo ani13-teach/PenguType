@@ -91,12 +91,17 @@ value class CapabilityFlags constructor(val flags: ULong) {
         val DefaultFlags = CapabilityFlags(
             CapabilityFlag.Preedit,
             CapabilityFlag.ClientUnfocusCommit,
-            CapabilityFlag.CommitStringWithCursor
+            CapabilityFlag.CommitStringWithCursor,
+            CapabilityFlag.SurroundingText
         )
 
-        fun fromEditorInfo(info: EditorInfo): CapabilityFlags {
+        fun fromEditorInfo(info: EditorInfo): CapabilityFlags =
+            fromInputType(info.inputType, info.imeOptions)
+
+        // Kept independent of EditorInfo construction for ordinary JVM privacy tests.
+        fun fromInputType(inputType: Int, imeOptions: Int = 0): CapabilityFlags {
             var flags = DefaultFlags.flags
-            info.imeOptions.let {
+            imeOptions.let {
                 if (it.hasFlag(EditorInfo.IME_FLAG_FORCE_ASCII)) {
                     flags += CapabilityFlag.Alpha
                 }
@@ -104,10 +109,11 @@ value class CapabilityFlags constructor(val flags: ULong) {
                     flags += CapabilityFlag.Sensitive
                 }
             }
-            info.inputType.let {
+            inputType.let {
                 when (it and InputType.TYPE_MASK_CLASS) {
                     InputType.TYPE_NULL -> {
                         flags -= CapabilityFlag.Preedit
+                        flags -= CapabilityFlag.SurroundingText
                         flags += CapabilityFlag.NoSpellCheck
                     }
                     InputType.TYPE_CLASS_TEXT -> {
@@ -158,6 +164,9 @@ value class CapabilityFlags constructor(val flags: ULong) {
                     InputType.TYPE_CLASS_NUMBER -> {
                         flags += CapabilityFlag.NoSpellCheck
                         flags += CapabilityFlag.Number
+                        if (it and InputType.TYPE_MASK_VARIATION == InputType.TYPE_NUMBER_VARIATION_PASSWORD) {
+                            flags += CapabilityFlag.Password
+                        }
                     }
                     InputType.TYPE_CLASS_PHONE -> {
                         flags += CapabilityFlag.NoSpellCheck

@@ -19,6 +19,7 @@
 #include <fcitx/inputcontext.h>
 #include <fcitx/text.h>
 #include <libime/core/lattice.h>
+#include <libime/pinyin/pinyinlearning.h>
 #include <memory>
 #include <optional>
 #include <span>
@@ -78,12 +79,46 @@ public:
     size_t order() const { return order_.first; };
     CandidateOrder sortOrder() const { return order_; };
     size_t selectLength() const { return selectLength_; }
+    bool softTemplate() const { return softTemplate_; }
+    bool manualPin() const { return manualPin_; }
+    void setManualPin(bool value) { manualPin_ = value; }
+    void setSoftTemplate(bool value) { softTemplate_ = value; }
     virtual bool isPinyinCandidate() const { return false; }
     virtual bool isCustomPhrase() const { return false; }
 
+    const std::optional<libime::PinyinCandidateFeature> &candidateFeature()
+        const {
+        return candidateFeature_;
+    }
+    void setCandidateFeature(libime::PinyinCandidateFeature feature) {
+        candidateFeature_ = std::move(feature);
+    }
+    void setShownDefault(
+        std::shared_ptr<std::optional<libime::PinyinCandidateFeature>> shownDefault) {
+        shownDefault_ = std::move(shownDefault);
+    }
+    libime::PinyinSelectionIntent selectionIntent() const;
+    const std::optional<libime::PinyinCandidateFeature> &shownDefault() const {
+        return *shownDefault_;
+    }
+
 protected:
+    bool softTemplate_ = false;
+    bool manualPin_ = false;
     const size_t selectLength_;
     const CandidateOrder order_;
+    std::optional<libime::PinyinCandidateFeature> candidateFeature_;
+    std::shared_ptr<std::optional<libime::PinyinCandidateFeature>> shownDefault_ =
+        std::make_shared<std::optional<libime::PinyinCandidateFeature>>();
+};
+
+// Each list owns its default snapshot; filtering never mutates candidate
+// evidence in another list or substitutes a featureful entry for the first.
+class PinyinCandidateList : public CommonCandidateList {
+public:
+    std::shared_ptr<std::optional<libime::PinyinCandidateFeature>> shownDefault =
+        std::make_shared<std::optional<libime::PinyinCandidateFeature>>();
+    void refreshShownDefault();
 };
 
 class StrokeCandidateWord : public PinyinAbstractCandidateWord {
@@ -104,7 +139,9 @@ class CustomPhraseCandidateWord : public PinyinAbstractCandidateWord,
 public:
     CustomPhraseCandidateWord(PinyinEngine *engine, size_t selectLength,
                               CandidateOrder order, std::string value,
-                              std::string customPhraseString);
+                              std::string customPhraseString,
+                              std::optional<libime::PinyinCandidateFeature>
+                                  feature = std::nullopt);
 
     void select(InputContext *inputContext) const override;
 

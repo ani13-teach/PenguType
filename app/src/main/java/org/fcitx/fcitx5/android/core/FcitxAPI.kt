@@ -95,6 +95,9 @@ interface FcitxAPI {
     suspend fun deactivate(uid: Int)
     suspend fun setCapFlags(flags: CapabilityFlags)
 
+    /** Bounded left context; an unreliable snapshot clears native surrounding text. */
+    suspend fun updatePersonalizationContext(editorEpoch: Long, revision: Long, leftText: String, reliable: Boolean)
+
     suspend fun statusArea(): Array<Action>
 
     suspend fun activateAction(id: Int)

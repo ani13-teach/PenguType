@@ -22,6 +22,8 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
+#include <limits>
 #include <ctime>
 #include <exception>
 #include <fcitx-config/iniparser.h>
@@ -54,6 +56,7 @@
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
 #include <fcitx/statusarea.h>
+#include <fcitx/surroundingtext.h>
 #include <fcitx/text.h>
 #include <fcitx/userinterface.h>
 #include <fcitx/userinterfacemanager.h>
@@ -79,6 +82,7 @@
 #include <libime/pinyin/pinyinprediction.h>
 #include <libime/pinyin/shuangpinprofile.h>
 #include <list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -228,10 +232,240 @@ std::optional<int> selectCharFromCandidateIndex(const Key &key,
     return std::nullopt;
 }
 
+std::string customPhraseIdentity(std::string_view input, std::string_view text,
+                                 int order) {
+    std::string identity;
+    identity.reserve(input.size() + text.size() + 32);
+    identity.append(input);
+    identity.push_back('\x1f');
+    identity.append(text);
+    identity.push_back('\x1f');
+    identity += std::to_string(order);
+    return identity;
+}
+
+personalization::InputKind personalizationInputKind(
+    libime::PinyinInputKind kind) {
+    switch (kind) {
+    case libime::PinyinInputKind::Abbreviated:
+        return personalization::InputKind::Abbreviated;
+    case libime::PinyinInputKind::Mixed:
+        return personalization::InputKind::Mixed;
+    case libime::PinyinInputKind::Correction:
+        return personalization::InputKind::Correction;
+    case libime::PinyinInputKind::Full:
+    default:
+        return personalization::InputKind::Full;
+    }
+}
+
+personalization::Intent personalizationIntent(libime::PinyinSelectionIntent intent) {
+    switch (intent) {
+    case libime::PinyinSelectionIntent::ExplicitDefault:
+        return personalization::Intent::Default;
+    case libime::PinyinSelectionIntent::ExplicitAlternative:
+        return personalization::Intent::Alternative;
+    case libime::PinyinSelectionIntent::Passive:
+    default:
+        return personalization::Intent::Passive;
+    }
+}
+
+std::string shuangpinScheme(const PinyinEngineConfig &config) {
+    switch (*config.shuangpinProfile) {
+    case ShuangpinProfileEnum::Ziranma:
+        return "ziranma";
+    case ShuangpinProfileEnum::MS:
+        return "ms";
+    case ShuangpinProfileEnum::Ziguang:
+        return "ziguang";
+    case ShuangpinProfileEnum::ABC:
+        return "abc";
+    case ShuangpinProfileEnum::Zhongwenzhixing:
+        return "zhongwenzhixing";
+    case ShuangpinProfileEnum::PinyinJiajia:
+        return "pinyinjiajia";
+    case ShuangpinProfileEnum::Xiaohe:
+        return "xiaohe";
+    case ShuangpinProfileEnum::GB:
+        return "gb";
+    case ShuangpinProfileEnum::Custom:
+        return "custom";
+    }
+    return "ziranma";
+}
+
+uint64_t appendContextHash(uint64_t hash, std::string_view text) {
+    for (unsigned char byte : text) {
+        hash ^= byte;
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+std::string hashKey(uint64_t hash) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::string key(16, '0');
+    for (size_t i = 0; i < key.size(); ++i) {
+        key[key.size() - 1 - i] = digits[hash & 15];
+        hash >>= 4;
+    }
+    return key;
+}
+
+std::string profileFingerprint(const libime::ShuangpinProfile &profile) {
+    uint64_t hash = UINT64_C(14695981039346656037);
+    // Ordered maps serialize the actual mapping, independent of comments,
+    // filename or process-specific std::hash implementations.
+    for (const auto &[raw, syllables] : profile.table()) {
+        hash = appendContextHash(hash, raw);
+        hash = appendContextHash(hash, ":");
+        for (const auto &[syllable, flags] : syllables) {
+            hash = appendContextHash(hash,
+                std::to_string(static_cast<int>(syllable.initial())) + "," +
+                std::to_string(static_cast<int>(syllable.final())) + "," +
+                std::to_string(flags.toInteger()) + ";");
+        }
+        hash = appendContextHash(hash, "|");
+    }
+    for (char key : profile.validInitial()) {
+        hash = appendContextHash(hash, std::string_view(&key, 1));
+    }
+    return "custom-" + hashKey(hash);
+}
+
+libime::PinyinInputKind combineInputKind(libime::PinyinInputKind a,
+                                        libime::PinyinInputKind b) {
+    if (a == libime::PinyinInputKind::Correction ||
+        b == libime::PinyinInputKind::Correction) {
+        return libime::PinyinInputKind::Correction;
+    }
+    return a == b ? a : libime::PinyinInputKind::Mixed;
+}
+
+bool sameLearningFeature(const libime::PinyinCandidateFeature &a,
+                         const libime::PinyinCandidateFeature &b) {
+    return a.from == b.from && a.to == b.to && a.input == b.input &&
+           a.text == b.text && a.encodedPinyin == b.encodedPinyin;
+}
+
+// Score and forget enumerate exactly the same supported identities. Parts
+// must reconstruct this candidate before local support can affect it.
+std::vector<libime::PinyinCandidateFeature> candidateSupportFeatures(
+    const libime::PinyinCandidateFeature &feature) {
+    std::vector<libime::PinyinCandidateFeature> result{feature};
+    const auto &parts = feature.parts;
+    if (feature.to < feature.from ||
+        feature.input.size() != feature.to - feature.from || parts.empty() ||
+        parts.size() > 35) {
+        return result;
+    }
+    size_t position = feature.from;
+    std::string input, text, code;
+    for (const auto &part : parts) {
+        if (part.from != position || part.to <= part.from ||
+            part.to > feature.to || part.input.size() != part.to - part.from ||
+            part.encodedPinyin.size() != 2 ||
+            utf8::lengthValidated(part.text) != 1 || !part.parts.empty()) {
+            return result;
+        }
+        position = part.to;
+        input += part.input;
+        text += part.text;
+        code += part.encodedPinyin;
+    }
+    if (position != feature.to || input != feature.input ||
+        text != feature.text || code != feature.encodedPinyin) {
+        return result;
+    }
+    for (size_t start = 0; start < parts.size(); ++start) {
+        libime::PinyinCandidateFeature window;
+        window.from = parts[start].from;
+        for (size_t end = start; end < parts.size() && end - start < 16; ++end) {
+            const auto &part = parts[end];
+            window.to = part.to;
+            window.input += part.input;
+            window.text += part.text;
+            window.encodedPinyin += part.encodedPinyin;
+            window.kind = end == start ? part.kind
+                                      : combineInputKind(window.kind, part.kind);
+            if (!sameLearningFeature(window, feature) || window.kind != feature.kind) {
+                result.push_back(window);
+            }
+        }
+    }
+    return result;
+}
+
 } // namespace
+
+void PinyinState::updatePersonalizationPrivacy(bool sensitive) {
+    personalizationDisabled_ = sensitive;
+    compositionSensitive_ = context_.empty() ? sensitive
+                                            : compositionSensitive_ || sensitive;
+    if (personalizationBlocked()) {
+        clearPersonalizationContext();
+    }
+}
+
+void PinyinState::clearPersonalizationContext() {
+    surroundingHash_.reset();
+    frozenContextHash_.reset();
+    // Invalidate an active composition permanently; a later asynchronous
+    // snapshot belongs to the next composition and cannot rebind prior spans.
+    contextFrozen_ = !context_.empty();
+    if (context_.empty()) {
+        compositionSensitive_ = false;
+    }
+    customLearning_.clear();
+    context_.clearContextWords();
+    // An unreliable editor snapshot invalidates learning context, not the
+    // prediction panel. Keep its marker until resetPredict clears both the
+    // marker and candidates; otherwise BackSpace can auto-select an orphan.
+}
+
+void PinyinState::freezePersonalizationContext() {
+    frozenContextHash_ = personalizationBlocked() ? std::nullopt : surroundingHash_;
+    contextFrozen_ = true;
+}
+
+std::string PinyinState::contextKeyFor(
+    size_t from, const std::vector<libime::PinyinCandidateFeature> &parts) const {
+    if (personalizationBlocked() || !frozenContextHash_) {
+        return {};
+    }
+    auto hash = *frozenContextHash_;
+    size_t position = 0;
+    // Resolve left context from exactly the same original input ranges in
+    // scoring and observation. Overlapping whole-composition evidence is ignored.
+    const auto spans = context_.learningSpans();
+    for (const auto &span : spans) {
+        const auto &chosen = span.chosen;
+        if (chosen.from == position && chosen.to <= from && chosen.to > position) {
+            hash = appendContextHash(hash, chosen.text);
+            position = chosen.to;
+        }
+    }
+    for (const auto &part : parts) {
+        if (part.from == position && part.to <= from && part.to > position) {
+            hash = appendContextHash(hash, part.text);
+            position = part.to;
+        }
+    }
+    // A gap cannot manufacture selected left context.
+    return hashKey(position == from ? hash : *frozenContextHash_);
+}
 
 PinyinState::PinyinState(PinyinEngine *engine) : context_(engine->ime()) {
     context_.setMaxSentenceLength(35);
+    context_.setCandidateScoreProvider(
+        [engine, this](const libime::PinyinCandidateFeature &feature) {
+            if (personalizationBlocked()) {
+                return 0.0F;
+            }
+            return engine->scoreCandidate(feature,
+                                          this->context_.useShuangpin(), this);
+        });
 }
 
 void PinyinEngine::initPredict(InputContext *inputContext) {
@@ -239,6 +473,11 @@ void PinyinEngine::initPredict(InputContext *inputContext) {
     // clear state no matter what.
     state->predictWords_.reset();
     auto &context = state->context_;
+    state->updatePersonalizationPrivacy(inputContext->capabilityFlags().testAny(
+        CapabilityFlag::PasswordOrSensitive));
+    if (state->personalizationBlocked()) {
+        return;
+    }
     auto lmState = context.state();
     auto selected = context.selectedWordsWithPinyin();
     if (*config_.keepCurrentContext) {
@@ -270,6 +509,12 @@ void PinyinEngine::updatePredict(InputContext *inputContext) {
     inputContext->inputPanel().reset();
 
     auto *state = inputContext->propertyFor(&factory_);
+    state->updatePersonalizationPrivacy(inputContext->capabilityFlags().testAny(
+        CapabilityFlag::PasswordOrSensitive));
+    if (state->personalizationBlocked()) {
+        state->predictWords_.reset();
+        return;
+    }
     assert(state->predictWords_.has_value());
     if (*config_.keepCurrentContext) {
         state->context_.setContextWordsWithPinyin(*state->predictWords_);
@@ -427,6 +672,8 @@ void PinyinEngine::updatePuncCandidate(
 
 void PinyinEngine::updateUI(InputContext *inputContext) {
     auto *state = inputContext->propertyFor(&factory_);
+    state->updatePersonalizationPrivacy(inputContext->capabilityFlags().testAny(
+        CapabilityFlag::PasswordOrSensitive));
     if (state->mode_ == PinyinMode::StrokeFilter) {
         resetStroke(inputContext);
     }
@@ -435,22 +682,67 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
     const auto &context = state->context_;
     if (context.selected()) {
         auto sentence = context.sentence();
-        if (!inputContext->capabilityFlags().testAny(
-                CapabilityFlag::PasswordOrSensitive)) {
-            state->context_.learn();
+        if (!state->personalizationBlocked()) {
+            auto spans = context.learningSpans();
+            state->context_.learn(libime::PinyinLearnOptions{true, false});
+            std::vector<personalization::Observation> observations;
+            observations.reserve(spans.size());
+            for (const auto &span : spans) {
+                personalization::Query query;
+                query.input = span.chosen.input;
+                query.text = span.chosen.text;
+                query.encodedPinyin = span.chosen.encodedPinyin;
+                query.kind = personalizationInputKind(span.chosen.kind);
+                query.scheme = preferenceScheme(context.useShuangpin());
+                query.contextKey = state->contextKeyFor(span.chosen.from);
+                auto intent = span.intent;
+                if (span.chosen.encodedPinyin.empty()) {
+                    auto custom = std::find_if(state->customLearning_.rbegin(),
+                        state->customLearning_.rend(), [&span](const auto &entry) {
+                            return sameLearningFeature(entry.chosen, span.chosen);
+                        });
+                    if (custom != state->customLearning_.rend()) {
+                        query.kind = personalizationInputKind(custom->chosen.kind);
+                        intent = custom->intent;
+                    }
+                }
+                observations.push_back(
+                    {std::move(query), personalizationIntent(intent)});
+            }
+            if (!context.useShuangpin() ||
+                *config_.shuangpinProfile != ShuangpinProfileEnum::Custom ||
+                customShuangpinValid_) {
+                preferences_->observe(observations);
+                savePreferences();
+            }
         }
         inputContext->commitString(sentence);
         inputContext->updatePreedit();
         inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
         initPredict(inputContext);
         state->context_.clear();
+        state->compositionSensitive_ = false;
+        state->customLearning_.clear();
+        state->frozenContextHash_.reset();
+        state->contextFrozen_ = false;
         return;
     }
 
     do {
         if (context.userInput().empty()) {
+            state->compositionSensitive_ = false;
+            state->customLearning_.clear();
+            state->frozenContextHash_.reset();
+            state->contextFrozen_ = false;
             break;
         }
+        const auto activeSpans = context.learningSpans();
+        std::erase_if(state->customLearning_, [&activeSpans](const auto &entry) {
+            return std::none_of(activeSpans.begin(), activeSpans.end(),
+                [&entry](const auto &span) {
+                    return sameLearningFeature(entry.chosen, span.chosen);
+                });
+        });
         // Update Preedit.
         updatePreedit(inputContext);
         auto &inputPanel = inputContext->inputPanel();
@@ -461,7 +753,7 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
         }
 
         // Setup candidate list.
-        auto candidateList = std::make_unique<CommonCandidateList>();
+        auto candidateList = std::make_unique<PinyinCandidateList>();
         candidateList->setPageSize(*config_.pageSize);
         candidateList->setCursorPositionAfterPaging(
             CursorPositionAfterPaging::ResetToFirst);
@@ -501,20 +793,47 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                 }
                 std::string customPhrase =
                     result.isDynamic() ? result.value() : phrase;
-                customCandidateMap.emplace(
-                    phrase, std::make_unique<CustomPhraseCandidateWord>(
-                                this, pyBeforeCursor.size(),
-                                CandidateOrder{result.order() - 1,
-                                               customCandidateMap.size()},
-                                phrase, std::move(customPhrase)));
+                libime::PinyinCandidateFeature feature;
+                feature.input = pyBeforeCursor;
+                std::transform(feature.input.begin(), feature.input.end(),
+                    feature.input.begin(), [](unsigned char c) {
+                        return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c;
+                    });
+                feature.text = phrase;
+                feature.kind = libime::PinyinInputKind::Full;
+                feature.from = selectedLength;
+                feature.to = selectedLength + pyBeforeCursor.size();
+                feature.originalOrder = customCandidateMap.size();
+
+                // Use the actual input-kind classification for this range;
+                // an unencoded custom phrase must query the identity it learns.
+                for (size_t idx = 0; idx < pinyinCandidates.size(); ++idx) {
+                    const auto native = context.candidateFeatureToCursor(idx);
+                    if (native.from == feature.from && native.to == feature.to) {
+                        feature.input = native.input;
+                        feature.kind = native.kind;
+                        break;
+                    }
+                }
+                const bool manuallyPinned =
+                    preferences_->isManualPinned(pyBeforeCursor, phrase);
+                const bool isTemplate = customPhraseTemplateIdentities_.contains(
+                    customPhraseIdentity(pyBeforeCursor, phrase, result.order()));
+                auto custom = std::make_unique<CustomPhraseCandidateWord>(
+                    this, pyBeforeCursor.size(),
+                    CandidateOrder{manuallyPinned ? 0 : result.order() - 1,
+                                   customCandidateMap.size()},
+                    phrase, std::move(customPhrase), std::move(feature));
+                custom->setSoftTemplate(isTemplate && !manuallyPinned);
+                custom->setManualPin(manuallyPinned);
+                customCandidateMap.emplace(phrase, std::move(custom));
             }
         } while (false);
         /// }}}
 
         /// Create cloud candidate. {{{
         if (*config_.cloudPinyinEnabled && cloudpinyin() &&
-            !inputContext->capabilityFlags().testAny(
-                CapabilityFlag::PasswordOrSensitive) &&
+            !state->personalizationBlocked() &&
             fullResult) {
             using namespace std::placeholders;
             auto fullPinyin = context.useShuangpin()
@@ -613,6 +932,9 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
         /// }}}
 
         const auto candidateCompare = [](const auto &lhs, const auto &rhs) {
+            if (lhs->manualPin() != rhs->manualPin()) {
+                return lhs->manualPin();
+            }
             return lhs->sortOrder() < rhs->sortOrder();
         };
 
@@ -626,27 +948,31 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
             const auto &candidate = pinyinCandidates[idx];
             auto candidateString = candidate.toString();
             auto iter = customCandidateMap.find(candidateString);
-            CandidateOrder order{idx, customCandidateMap.size()};
-            if (iter != customCandidateMap.end()) {
-                if (iter->second->selectLength() !=
-                    candidate.sentence().back()->to()->index()) {
-                    continue;
-                }
-                order = iter->second->sortOrder();
-            }
+            const bool matchesCustom = iter != customCandidateMap.end() &&
+                iter->second->selectLength() ==
+                    candidate.sentence().back()->to()->index() &&
+                dynamic_cast<CustomPhraseCandidateWord *>(iter->second.get());
+            const bool fixedCustom = matchesCustom && !iter->second->softTemplate();
+            CandidateOrder order = fixedCustom ? iter->second->sortOrder()
+                                               : CandidateOrder{idx, customCandidateMap.size()};
             auto pinyinCandidate = std::make_unique<PinyinCandidateWord>(
                 this, inputContext, Text(std::move(candidateString)),
                 candidate.sentence().back()->to()->index(), idx, order);
             candidateSet[pinyinCandidate->text().toString()].push_back(
                 pinyinCandidate.get());
-            if (iter != customCandidateMap.end()) {
-                if (dynamic_cast<CustomPhraseCandidateWord *>(
-                        iter->second.get())) {
-                    pinyinCandidate->setCustomPhrase();
-                }
+            if (matchesCustom) {
+                pinyinCandidate->setCustomPhrase();
+                pinyinCandidate->setManualPin(iter->second->manualPin());
+                pinyinCandidate->setSoftTemplate(iter->second->softTemplate());
+            }
+            if (fixedCustom) {
                 iter->second = std::move(pinyinCandidate);
             } else {
                 candidates.push_back(std::move(pinyinCandidate));
+                if (matchesCustom) {
+                    // Same text and range uses the decoder's true rank and idx.
+                    customCandidateMap.erase(iter);
+                }
             }
         }
         for (const auto &[_, candidates] : candidateSet) {
@@ -654,17 +980,109 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                 candidate->setPinyinInComment();
             }
         }
-        size_t middle = candidates.size();
-        for (auto &[_, candidate] : customCandidateMap) {
-            candidates.push_back(std::move(candidate));
+        // Keep the decoder's complete/prefix groups and native permutation.
+        // Only custom-only templates participate in a bounded score insertion.
+        std::vector<std::pair<double, std::unique_ptr<PinyinAbstractCandidateWord>>> soft;
+        for (auto iter = customCandidateMap.begin(); iter != customCandidateMap.end();) {
+            if (!iter->second->softTemplate() || !iter->second->candidateFeature()) {
+                ++iter;
+                continue;
+            }
+            auto &custom = *iter->second;
+            auto &feature = *custom.candidateFeature();
+            double anchor = -std::numeric_limits<double>::max();
+            for (size_t idx = 0; idx < pinyinCandidates.size(); ++idx) {
+                const auto native = context.candidateFeatureToCursor(idx);
+                if (native.from == feature.from && native.to == feature.to &&
+                    std::isfinite(native.baseScore)) {
+                    anchor = native.baseScore;
+                    break;
+                }
+            }
+            const double rankScore = anchor - 4.0 + 2.0 / (custom.order() + 1.0) +
+                scoreCandidate(feature, context.useShuangpin(), state);
+            soft.emplace_back(rankScore, std::move(iter->second));
+            iter = customCandidateMap.erase(iter);
         }
-        // We expect stable sort here.
-        // Real pinyin candidate is always in order, so we have small N here.
-        std::stable_sort(std::ranges::next(candidates.begin(), middle),
-                         candidates.end(), candidateCompare);
-        std::ranges::inplace_merge(
-            candidates, std::ranges::next(candidates.begin(), middle),
-            candidateCompare);
+        std::stable_sort(soft.begin(), soft.end(), [](const auto &a, const auto &b) {
+            if (a.first != b.first) {
+                return a.first > b.first;
+            }
+            return a.second->sortOrder() < b.second->sortOrder();
+        });
+        std::unordered_map<const PinyinAbstractCandidateWord *, CandidateOrder> nativeAnchors;
+        std::unordered_map<const PinyinAbstractCandidateWord *, double> softScores;
+        for (const auto &native : candidates) {
+            // Store the original rank, before matching fixed natives were removed.
+            const auto *py = static_cast<const PinyinCandidateWord *>(native.get());
+            nativeAnchors.emplace(native.get(),
+                CandidateOrder{static_cast<size_t>(py->candidateIndex()),
+                               std::numeric_limits<size_t>::max()});
+        }
+        for (auto &[rankScore, custom] : soft) {
+            const auto &feature = *custom->candidateFeature();
+            auto position = candidates.end();
+            CandidateOrder anchor{pinyinCandidates.size(),
+                                  std::numeric_limits<size_t>::max()};
+            // With no native left in this group, still insert before prefixes.
+            for (auto iter = candidates.begin(); iter != candidates.end(); ++iter) {
+                const auto &other = (*iter)->candidateFeature();
+                if (other && other->from == feature.from && other->to < feature.to) {
+                    position = iter;
+                    anchor = nativeAnchors.at(iter->get());
+                    break;
+                }
+            }
+            // Compare all entries in the consumption group, including softs
+            // already inserted. Equal scores stay after earlier soft entries.
+            for (auto iter = candidates.begin(); iter != candidates.end(); ++iter) {
+                const auto &other = (*iter)->candidateFeature();
+                if (!other || other->from != feature.from || other->to != feature.to) {
+                    continue;
+                }
+                const auto priorSoft = softScores.find(iter->get());
+                if (!(*iter)->isPinyinCandidate() && priorSoft == softScores.end()) {
+                    continue;
+                }
+                const double otherScore = priorSoft != softScores.end()
+                    ? priorSoft->second
+                    : other->baseScore +
+                        scoreCandidate(*other, context.useShuangpin(), state);
+                position = std::next(iter);
+                anchor = nativeAnchors.at(iter->get());
+                if (rankScore > otherScore) {
+                    position = iter;
+                    break;
+                }
+                if ((*iter)->isPinyinCandidate()) {
+                    ++anchor.first;
+                }
+            }
+            nativeAnchors.emplace(custom.get(), anchor);
+            softScores.emplace(custom.get(), rankScore);
+            candidates.insert(position, std::move(custom));
+        }
+        // Fixed user positions (including explicit pins) are merged last.
+        std::vector<std::unique_ptr<PinyinAbstractCandidateWord>> fixed;
+        for (auto &[_, candidate] : customCandidateMap) {
+            fixed.push_back(std::move(candidate));
+        }
+        std::stable_sort(fixed.begin(), fixed.end(), candidateCompare);
+        // Merge against original native rank anchors, never compressed vector
+        // offsets. At a shared anchor fixed candidates precede automatic softs.
+        auto fixedPosition = candidates.begin();
+        for (auto &candidate : fixed) {
+            while (fixedPosition != candidates.end() &&
+                   nativeAnchors.at(fixedPosition->get()) < candidate->sortOrder()) {
+                ++fixedPosition;
+            }
+            fixedPosition = std::next(candidates.insert(fixedPosition, std::move(candidate)));
+        }
+
+        // Snapshot belongs to this list, and follows its final visible first item.
+        for (auto &candidate : candidates) {
+            candidate->setShownDefault(candidateList->shownDefault);
+        }
 
         // Apply the candidate to candidate generation.
         for (auto &candidatePtr : candidates) {
@@ -725,6 +1143,7 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
         candidateList->setTabbedImpl(
             std::make_unique<PinyinTabbedCandidateList>(this, inputContext,
                                                         candidateList.get()));
+        candidateList->refreshShownDefault();
         inputPanel.setCandidateList(std::move(candidateList));
     } while (0);
     inputContext->updatePreedit();
@@ -778,6 +1197,25 @@ PinyinEngine::PinyinEngine(Instance *instance)
     prediction_.setUserLanguageModel(ime_->model());
     prediction_.setPinyinDictionary(ime_->dict());
 
+    preferences_ = std::make_unique<personalization::PreferenceStore>();
+    do {
+        auto file = StandardPaths::global().open(
+            StandardPathsType::PkgData, "pinyin/user.preferences",
+            StandardPathsMode::User);
+        if (!file.isValid()) {
+            break;
+        }
+        try {
+            IFDStreamBuf buffer(file.fd());
+            std::istream in(&buffer);
+            if (!preferences_->load(in)) {
+                PINYIN_ERROR() << "Failed to load pinyin preferences.";
+            }
+        } catch (const std::exception &e) {
+            PINYIN_ERROR() << "Failed to load pinyin preferences: " << e.what();
+        }
+    } while (false);
+
     do {
         auto file =
             standardPath.open(StandardPathsType::PkgData, "pinyin/user.dict");
@@ -813,6 +1251,7 @@ PinyinEngine::PinyinEngine(Instance *instance)
     loadBuiltInDict();
     reloadConfig();
     loadExtraDict();
+    loadCustomPhraseTemplates();
     loadCustomPhrase();
     instance_->inputContextManager().registerProperty("pinyinState", &factory_);
     KeySym syms[] = {
@@ -868,6 +1307,40 @@ PinyinEngine::PinyinEngine(Instance *instance)
             handle2nd3rdSelection(keyEvent);
         });
 
+    for (auto type : {EventType::InputContextSurroundingTextUpdated,
+                      EventType::InputContextFocusIn,
+                      EventType::InputContextFocusOut,
+                      EventType::InputContextCapabilityAboutToChange,
+                      EventType::InputContextCapabilityChanged}) {
+        contextEvents_.push_back(instance_->watchEvent(
+            type, EventWatcherPhase::PreInputMethod, [this, type](Event &event) {
+                auto *ic = static_cast<InputContextEvent &>(event).inputContext();
+                auto *state = ic->propertyFor(&factory_);
+                bool sensitive = ic->capabilityFlags().testAny(
+                    CapabilityFlag::PasswordOrSensitive);
+                if (type == EventType::InputContextCapabilityChanged ||
+                    type == EventType::InputContextCapabilityAboutToChange) {
+                    const auto &capability = static_cast<CapabilityEvent &>(event);
+                    // Event snapshots also catch a transient sensitive state
+                    // when several capability events are delivered together.
+                    sensitive = sensitive || capability.oldFlags().testAny(
+                        CapabilityFlag::PasswordOrSensitive) ||
+                        capability.newFlags().testAny(CapabilityFlag::PasswordOrSensitive);
+                }
+                // Privacy/lifecycle transitions must dismiss the whole
+                // prediction panel, not just lose its internal marker.
+                if (sensitive || type != EventType::InputContextSurroundingTextUpdated) {
+                    resetPredict(ic);
+                }
+                state->updatePersonalizationPrivacy(sensitive);
+                if (type == EventType::InputContextSurroundingTextUpdated) {
+                    cacheSurroundingText(ic);
+                } else {
+                    state->clearPersonalizationContext();
+                }
+            }));
+    }
+
     pyConfig_.shuangpinProfile.annotation().setHidden(true);
     pyConfig_.showShuangpinMode.annotation().setHidden(true);
     pyConfig_.fuzzyConfig->partialSp.annotation().setHidden(true);
@@ -891,6 +1364,105 @@ PinyinEngine::PinyinEngine(Instance *instance)
 }
 
 PinyinEngine::~PinyinEngine() {}
+
+float PinyinEngine::scoreCandidate(
+    const libime::PinyinCandidateFeature &feature, bool useShuangpin,
+    const PinyinState *state) const {
+    if (!preferences_ || (state && state->personalizationBlocked()) ||
+        (useShuangpin && *config_.shuangpinProfile == ShuangpinProfileEnum::Custom &&
+         !customShuangpinValid_)) {
+        return 0.0F;
+    }
+    using ScoreKey = std::tuple<std::string, std::string, std::string,
+                                personalization::InputKind, std::string>;
+    std::map<ScoreKey, float> queried;
+    auto score = [&](const libime::PinyinCandidateFeature &part) {
+        personalization::Query query;
+        query.input = part.input;
+        query.text = part.text;
+        query.encodedPinyin = part.encodedPinyin;
+        query.kind = personalizationInputKind(part.kind);
+        query.scheme = preferenceScheme(useShuangpin);
+        query.contextKey = state ? state->contextKeyFor(part.from, feature.parts)
+                                 : std::string();
+        ScoreKey key{query.input, query.text, query.encodedPinyin,
+                     query.kind, query.contextKey};
+        auto [entry, inserted] = queried.emplace(std::move(key), 0.0F);
+        if (inserted) {
+            const float value = preferences_->score(query);
+            entry->second = std::isfinite(value) ? std::clamp(value, 0.0F, 16.0F) : 0.0F;
+        }
+        return entry->second;
+    };
+    float support = 0.0F;
+    // Max avoids multiplying support by sentence length or repeated words.
+    for (const auto &part : candidateSupportFeatures(feature)) {
+        support = std::max(support, score(part));
+    }
+    return std::clamp(support, 0.0F, 16.0F);
+}
+
+void PinyinEngine::forgetCandidateSupport(
+    const libime::PinyinCandidateFeature &feature, bool useShuangpin) {
+    for (const auto &part : candidateSupportFeatures(feature)) {
+        personalization::Query query;
+        query.input = part.input;
+        query.text = part.text;
+        query.encodedPinyin = part.encodedPinyin;
+        query.kind = personalizationInputKind(part.kind);
+        query.scheme = preferenceScheme(useShuangpin);
+        preferences_->forget(query);
+    }
+}
+
+bool PinyinEngine::loadCustomShuangpinProfile(std::istream &in) {
+    customShuangpinScheme_.clear();
+    customShuangpinValid_ = false;
+    auto profile = std::make_shared<libime::ShuangpinProfile>(
+        in, ime_->correctionProfile().get());
+    if (in.bad() || profile->table().empty()) {
+        return false;
+    }
+    customShuangpinScheme_ = profileFingerprint(*profile);
+    customShuangpinValid_ = true;
+    ime_->setShuangpinProfile(std::move(profile));
+    return true;
+}
+
+std::string PinyinEngine::preferenceScheme(bool useShuangpin) const {
+    if (!useShuangpin) {
+        return {};
+    }
+    if (*config_.shuangpinProfile == ShuangpinProfileEnum::Custom) {
+        return customShuangpinValid_ ? customShuangpinScheme_ : "custom-unavailable";
+    }
+    return shuangpinScheme(config_);
+}
+
+void PinyinEngine::cacheSurroundingText(InputContext *inputContext) {
+    auto *state = inputContext->propertyFor(&factory_);
+    const auto flags = inputContext->capabilityFlags();
+    state->updatePersonalizationPrivacy(flags.testAny(CapabilityFlag::PasswordOrSensitive));
+    const auto &surrounding = inputContext->surroundingText();
+    const auto length = utf8::lengthValidated(surrounding.text());
+    if (state->personalizationBlocked() || !flags.test(CapabilityFlag::SurroundingText) ||
+        !surrounding.isValid() || surrounding.cursor() != surrounding.anchor() ||
+        length == utf8::INVALID_LENGTH || surrounding.cursor() > length) {
+        state->clearPersonalizationContext();
+        return;
+    }
+    // A bounded left suffix is hashed immediately and never retained as text.
+    const size_t cursor = surrounding.cursor();
+    const size_t start = cursor > 32 ? cursor - 32 : 0;
+    auto chars = utf8::MakeUTF8CharRange(surrounding.text());
+    auto begin = std::next(chars.begin(), start);
+    auto end = std::next(chars.begin(), cursor);
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (auto it = begin; it != end; ++it) {
+        hash = appendContextHash(hash, it.view());
+    }
+    state->surroundingHash_ = hash;
+}
 
 void PinyinEngine::loadSymbols(const UnixFD &file) {
     if (!file.isValid()) {
@@ -989,6 +1561,37 @@ void PinyinEngine::loadExtraDict() {
         PINYIN_DEBUG() << "Loading extra dictionary: " << file.first;
         loadDict(file.second, tasks_);
     }
+}
+
+void PinyinEngine::loadCustomPhraseTemplates() {
+    customPhraseTemplateIdentities_.clear();
+    CustomPhraseDict templates;
+    for (const auto *name : {"pinyin/optical-module-customphrase",
+                             "pinyin/internet-hotwords-customphrase"}) {
+        auto file = StandardPaths::global().open(StandardPathsType::PkgData,
+                                                 name);
+        if (!file.isValid()) {
+            continue;
+        }
+        try {
+            IFDStreamBuf buffer(file.fd());
+            std::istream in(&buffer);
+            templates.load(in, true);
+            templates.foreach([this](const std::string &input,
+                                     const std::vector<CustomPhrase> &phrases) {
+                for (const auto &phrase : phrases) {
+                    if (phrase.order() > 0) {
+                        customPhraseTemplateIdentities_.insert(
+                            customPhraseIdentity(input, phrase.value(), phrase.order()));
+                    }
+                }
+            });
+        } catch (const std::exception &e) {
+            PINYIN_ERROR() << "Failed to load pinyin phrase template " << name
+                           << ": " << e.what();
+        }
+    }
+
 }
 
 void PinyinEngine::loadCustomPhrase() {
@@ -1107,6 +1710,8 @@ void PinyinEngine::populateConfig() {
     }
     ime_->setFuzzyFlags(flags);
 
+    customShuangpinScheme_.clear();
+    customShuangpinValid_ = false;
     if (*config_.shuangpinProfile == ShuangpinProfileEnum::Custom) {
         auto file = StandardPaths::global().open(StandardPathsType::PkgConfig,
                                                  "pinyin/sp.dat");
@@ -1114,9 +1719,7 @@ void PinyinEngine::populateConfig() {
             try {
                 IFDStreamBuf buffer(file.fd());
                 std::istream in(&buffer);
-                ime_->setShuangpinProfile(
-                    std::make_shared<libime::ShuangpinProfile>(
-                        in, ime_->correctionProfile().get()));
+                loadCustomShuangpinProfile(in);
             } catch (const std::exception &e) {
                 PINYIN_ERROR() << e.what();
             }
@@ -1207,9 +1810,15 @@ void PinyinEngine::activate(const fcitx::InputMethodEntry &entry,
     inputContext->statusArea().addAction(StatusGroup::InputMethod,
                                          &predictionAction_);
     auto *state = inputContext->propertyFor(&factory_);
+    state->updatePersonalizationPrivacy(inputContext->capabilityFlags().testAny(
+        CapabilityFlag::PasswordOrSensitive));
     state->context_.setUseShuangpin(entry.uniqueName() == "shuangpin");
-    // TODO: use surrouding to re-build context.
+    state->frozenContextHash_.reset();
+    state->contextFrozen_ = false;
     state->context_.clearContextWords();
+    if (state->personalizationBlocked()) {
+        state->clearPersonalizationContext();
+    }
 }
 
 void PinyinEngine::deactivate(const fcitx::InputMethodEntry &entry,
@@ -1558,6 +2167,9 @@ void PinyinEngine::updateFilter(InputContext *inputContext) {
         if (candidateList->totalPages() > 0) {
             candidateList->setPage(0);
         }
+        if (auto *pinyinList = dynamic_cast<PinyinCandidateList *>(candidateList)) {
+            pinyinList->refreshShownDefault();
+        }
     }
     inputContext->updatePreedit();
     inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
@@ -1624,9 +2236,16 @@ void PinyinEngine::forgetCandidate(InputContext *inputContext, size_t index) {
     auto *state = inputContext->propertyFor(&factory_);
 
     const std::string currentInput = state->context_.userInput();
+    const bool compositionSensitive = state->compositionSensitive_;
 
     if (index < state->context_.candidatesToCursor().size()) {
         const auto &sentence = state->context_.candidatesToCursor()[index];
+        if (!inputContext->capabilityFlags().testAny(
+                CapabilityFlag::PasswordOrSensitive)) {
+            const auto feature = state->context_.candidateFeatureToCursor(index);
+            forgetCandidateSupport(feature, state->context_.useShuangpin());
+            savePreferences();
+        }
         // If this is a word, remove it from user dict.
         if (sentence.size() == 1) {
             auto py = state->context_.candidateFullPinyin(index);
@@ -1640,6 +2259,7 @@ void PinyinEngine::forgetCandidate(InputContext *inputContext, size_t index) {
     resetForgetCandidate(inputContext);
     doReset(inputContext);
 
+    state->compositionSensitive_ = compositionSensitive;
     state->context_.type(currentInput);
     updateUI(inputContext);
 }
@@ -1662,9 +2282,80 @@ void PinyinEngine::saveCustomPhrase() {
     });
 }
 
+void PinyinEngine::savePreferences() {
+    if (!preferences_ || !preferences_->dirty()) {
+        return;
+    }
+    instance_->eventDispatcher().scheduleWithContext(watch(), [this]() {
+        savePreferencesNow();
+    });
+}
+
+bool PinyinEngine::writeLearningState(std::ostream &out) const {
+    // Read-only snapshots let integration tests distinguish sidecar learning
+    // from the decoder's dictionary/history without touching real user files.
+    ime_->dict()->save(libime::PinyinDictionary::UserDict, out,
+                       libime::PinyinDictFormat::Text);
+    out << '\n';
+    ime_->model()->history().dump(out);
+    return static_cast<bool>(out);
+}
+
+float PinyinEngine::candidatePreferenceScore(
+    InputContext *inputContext, const std::string &text) const {
+    const auto *state = inputContext->propertyFor(&factory_);
+    const auto list = inputContext->inputPanel().candidateList();
+    if (list && list->toBulk()) {
+        for (int i = 0; i < list->toBulk()->totalSize(); ++i) {
+            const auto &candidate = list->toBulk()->candidateFromAll(i);
+            const auto *py = dynamic_cast<const PinyinAbstractCandidateWord *>(&candidate);
+            if (py && py->candidateFeature() && candidate.text().toString() == text) {
+                return scoreCandidate(*py->candidateFeature(),
+                                      state->context_.useShuangpin(), state);
+            }
+        }
+    }
+    return 0.0F;
+}
+
+bool PinyinEngine::writePreferences(std::ostream &out) const {
+    if (!preferences_ || !preferences_->save(out)) {
+        return false;
+    }
+    try {
+        out.flush();
+        return static_cast<bool>(out);
+    } catch (const std::ios_base::failure &) {
+        return false;
+    }
+}
+
+bool PinyinEngine::savePreferencesNow() {
+    if (!preferences_ || !preferences_->dirty()) {
+        return true;
+    }
+    const bool saved = StandardPaths::global().safeSave(
+        StandardPathsType::PkgData, "pinyin/user.preferences", [this](int fd) {
+            OFDStreamBuf buffer(fd);
+            std::ostream out(&buffer);
+            return writePreferences(out);
+        });
+    if (saved) {
+        preferences_->markSaved();
+    } else {
+        PINYIN_ERROR() << "Failed to save pinyin preferences.";
+    }
+    return saved;
+}
+
 void PinyinEngine::pinCustomPhrase(InputContext *inputContext,
                                    const std::string &customPhrase) {
     auto *state = inputContext->propertyFor(&factory_);
+    state->updatePersonalizationPrivacy(inputContext->capabilityFlags().testAny(
+        CapabilityFlag::PasswordOrSensitive));
+    if (state->personalizationBlocked()) {
+        return;
+    }
     auto &context = state->context_;
     // Precompute some values.
     const auto selectedLength = context.selectedLength();
@@ -1673,14 +2364,21 @@ void PinyinEngine::pinCustomPhrase(InputContext *inputContext,
                               : std::string::npos;
     const auto py = context.userInput().substr(selectedLength, pyLength);
     customPhrase_.pinPhrase(py, customPhrase);
+    preferences_->setManualPin(py, customPhrase, true);
 
     resetStroke(inputContext);
     updateUI(inputContext);
     saveCustomPhrase();
+    savePreferences();
 }
 
-void PinyinEngine::deleteCustomPhrase(InputContext *inputContext,
-                                      const std::string &customPhrase) {
+void PinyinEngine::deleteCustomPhrase(
+    InputContext *inputContext, const std::string &customPhrase,
+    const std::optional<libime::PinyinCandidateFeature> &feature) {
+    if (inputContext->capabilityFlags().testAny(
+            CapabilityFlag::PasswordOrSensitive)) {
+        return;
+    }
     auto *state = inputContext->propertyFor(&factory_);
     auto &context = state->context_;
     // Precompute some values.
@@ -1690,10 +2388,15 @@ void PinyinEngine::deleteCustomPhrase(InputContext *inputContext,
                               : std::string::npos;
     const auto py = context.userInput().substr(selectedLength, pyLength);
     customPhrase_.removePhrase(py, customPhrase);
+    preferences_->setManualPin(py, customPhrase, false);
+    if (feature) {
+        forgetCandidateSupport(*feature, context.useShuangpin());
+    }
 
     resetStroke(inputContext);
     updateUI(inputContext);
     saveCustomPhrase();
+    savePreferences();
 }
 
 bool PinyinEngine::handleStrokeFilter(
@@ -1974,10 +2677,14 @@ void PinyinEngine::resetPredict(InputContext *inputContext) {
 
 void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
     FCITX_UNUSED(entry);
-    PINYIN_DEBUG() << "Pinyin receive key: " << event.key() << " "
-                   << event.isRelease();
     auto *inputContext = event.inputContext();
     auto *state = inputContext->propertyFor(&factory_);
+    state->updatePersonalizationPrivacy(inputContext->capabilityFlags().testAny(
+        CapabilityFlag::PasswordOrSensitive));
+    if (!state->personalizationBlocked()) {
+        PINYIN_DEBUG() << "Pinyin receive key: " << event.key() << " "
+                       << event.isRelease();
+    }
 
     std::shared_future<uint32_t> keyChr =
         std::async(std::launch::deferred, [sym = event.key().sym()] {
@@ -2099,15 +2806,17 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                                   std::regex_constants::match_default)) {
                 // Keep the current state before reset.
                 const std::string origin = state->context_.userInput();
+                const bool compositionSensitive = state->compositionSensitive_;
                 doReset(inputContext);
                 quickphrase()->call<IQuickPhrase::trigger>(inputContext, "", "",
                                                            "", "", Key());
                 quickphrase()->call<IQuickPhrase::setBufferWithRestoreCallback>(
                     inputContext, text, origin,
-                    [this](InputContext *ic, const std::string &origin) {
+                    [this, compositionSensitive](InputContext *ic, const std::string &origin) {
                         if (this->instance()->inputMethodEngine(ic) == this) {
                             auto *state = ic->propertyFor(&factory_);
                             doReset(ic);
+                            state->compositionSensitive_ = compositionSensitive;
                             state->context_.type(origin);
                             updateUI(ic);
                         }
@@ -2138,17 +2847,32 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
             }
         }
         event.filterAndAccept();
+        if (state->context_.empty() || !state->contextFrozen_) {
+            state->customLearning_.clear();
+            state->freezePersonalizationContext();
+        }
         if (!state->context_.type(keyStr.get())) {
             return;
         }
     } else if (!state->context_.empty()) {
         // key to handle when it is not empty.
         if (event.key().check(FcitxKey_BackSpace)) {
-            if (*config_.useBackSpaceToUnselect &&
-                state->context_.selectedLength()) {
-                state->context_.cancel();
+            auto &context = state->context_;
+            if (event.isVirtual()) {
+                // Delete pending input before undoing a selected prefix. At
+                // the start there is no character to the left: remove the
+                // adjacent pending character instead of accepting a no-op.
+                if (context.selectedLength() &&
+                    context.cursor() == context.selectedLength()) {
+                    context.cancel();
+                } else if (!context.backspace()) {
+                    context.del();
+                }
+            } else if (*config_.useBackSpaceToUnselect &&
+                       context.selectedLength()) {
+                context.cancel();
             } else {
-                state->context_.backspace();
+                context.backspace();
             }
             event.filterAndAccept();
         } else if (event.key().check(FcitxKey_Delete) ||
@@ -2266,7 +2990,18 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                             std::min(segmentLength, candidateSegmentLength);
                     }
                 }
-                state->context_.selectCustom(segmentLength, chr);
+                if (const auto *abstractCandidate =
+                        dynamic_cast<const PinyinAbstractCandidateWord *>(
+                            &candidate);
+                    abstractCandidate && abstractCandidate->candidateFeature() &&
+                    abstractCandidate->shownDefault()) {
+                    state->context_.selectCustom(
+                        segmentLength, chr, "",
+                        abstractCandidate->selectionIntent(),
+                        *abstractCandidate->shownDefault());
+                } else {
+                    state->context_.selectCustom(segmentLength, chr);
+                }
                 event.filterAndAccept();
             } while (false);
         }
@@ -2329,8 +3064,8 @@ void PinyinEngine::doReset(InputContext *inputContext) const {
     resetForgetCandidate(inputContext);
     state->mode_ = PinyinMode::Normal;
     state->context_.clear();
-    state->context_.clearContextWords();
     state->predictWords_.reset();
+    state->clearPersonalizationContext();
     inputContext->inputPanel().reset();
     inputContext->updatePreedit();
     inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
@@ -2369,6 +3104,7 @@ void PinyinEngine::save() {
                 return false;
             }
         });
+    savePreferencesNow();
 }
 
 std::string PinyinEngine::subMode(const InputMethodEntry &entry,

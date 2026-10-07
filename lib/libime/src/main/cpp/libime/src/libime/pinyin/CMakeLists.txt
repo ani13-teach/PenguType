@@ -1,5 +1,6 @@
 set(LIBIME_PINYIN_HDRS
     pinyincontext.h
+    pinyinlearning.h
     pinyindata.h
     pinyindecoder.h
     pinyindictionary.h

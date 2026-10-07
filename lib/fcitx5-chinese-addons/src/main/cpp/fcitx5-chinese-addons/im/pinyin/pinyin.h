@@ -8,6 +8,7 @@
 #define _PINYIN_PINYIN_H_
 
 #include "customphrase.h"
+#include "personalization.h"
 #include "symboldictionary.h"
 #include "workerthread.h"
 #include <cstddef>
@@ -43,15 +44,25 @@
 #include <libime/pinyin/pinyincontext.h>
 #include <libime/pinyin/pinyinime.h>
 #include <libime/pinyin/pinyinprediction.h>
+#include <istream>
 #include <list>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <regex>
 #include <string>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, loadCustomShuangpinProfile,
+                             bool(std::istream &));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, writeLearningState, bool(std::ostream &));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidatePreferenceScore,
+                             float(fcitx::InputContext *, const std::string &));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, writePreferences, bool(std::ostream &));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, preferencesDirty, bool());
 
 namespace fcitx {
 
@@ -395,6 +406,24 @@ public:
     std::optional<std::vector<libime::HistoryBigram::WordWithCode>>
         predictWords_;
 
+    // Only opaque hashes are retained; asynchronous surrounding events never rank.
+    std::optional<uint64_t> surroundingHash_;
+    std::optional<uint64_t> frozenContextHash_;
+    bool contextFrozen_ = false;
+    std::vector<libime::PinyinLearningSpan> customLearning_;
+    void updatePersonalizationPrivacy(bool sensitive);
+    bool personalizationBlocked() const {
+        return personalizationDisabled_ || compositionSensitive_;
+    }
+    void clearPersonalizationContext();
+    void freezePersonalizationContext();
+    std::string contextKeyFor(
+        size_t from,
+        const std::vector<libime::PinyinCandidateFeature> &parts = {}) const;
+
+    bool personalizationDisabled_ = false;
+    // Sticky for this composition, including selections made before flag changes.
+    bool compositionSensitive_ = false;
     int keyReleased_ = -1;
     int keyReleasedIndex_ = -2;
     uint64_t lastKeyPressedTime_ = 0;
@@ -421,6 +450,21 @@ public:
                         InputContext &inputContext) override;
     void invokeActionImpl(const InputMethodEntry &entry,
                           InvokeActionEvent &event) override;
+
+    float scoreCandidate(const libime::PinyinCandidateFeature &feature,
+                         bool useShuangpin, const PinyinState *state = nullptr) const;
+    // The atomic-file callback and fault-injection test use the same final flush.
+    bool loadCustomShuangpinProfile(std::istream &in);
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, loadCustomShuangpinProfile);
+    bool writeLearningState(std::ostream &out) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, writeLearningState);
+    float candidatePreferenceScore(InputContext *inputContext,
+                                   const std::string &text) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidatePreferenceScore);
+    bool writePreferences(std::ostream &out) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, writePreferences);
+    bool preferencesDirty() const { return preferences_ && preferences_->dirty(); }
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, preferencesDirty);
 
     const Configuration *getConfig() const override;
     const Configuration *
@@ -450,7 +494,8 @@ public:
     void pinCustomPhrase(InputContext *inputContext,
                          const std::string &customPhrase);
     void deleteCustomPhrase(InputContext *inputContext,
-                            const std::string &customPhrase);
+                            const std::string &customPhrase,
+                            const std::optional<libime::PinyinCandidateFeature> &feature);
 
     FCITX_ADDON_DEPENDENCY_LOADER(cloudpinyin, instance_->addonManager());
 
@@ -497,17 +542,30 @@ private:
 #endif
     void loadBuiltInDict();
     void loadExtraDict();
-    void loadCustomPhrase();
     void loadSymbols(const UnixFD &file);
     void loadDict(const std::string &fullPath,
                   std::list<std::unique_ptr<TaskToken>> &taskTokens);
+    void loadCustomPhrase();
+    void loadCustomPhraseTemplates();
     void saveCustomPhrase();
+    void savePreferences();
+    bool savePreferencesNow();
+
+    void forgetCandidateSupport(const libime::PinyinCandidateFeature &feature,
+                                bool useShuangpin);
+    void cacheSurroundingText(InputContext *inputContext);
+    std::string preferenceScheme(bool useShuangpin) const;
+    std::string customShuangpinScheme_;
+    bool customShuangpinValid_ = false;
 
     Instance *instance_;
     PinyinEngineConfig config_;
     PinyinEngineConfig pyConfig_;
     std::unique_ptr<libime::PinyinIME> ime_;
     std::vector<std::regex> quickphraseTriggerRegex_;
+    std::unique_ptr<personalization::PreferenceStore> preferences_;
+    std::unordered_set<std::string> customPhraseTemplateIdentities_;
+
     KeyList selectionKeys_;
     KeyList numpadSelectionKeys_;
     FactoryFor<PinyinState> factory_;
@@ -516,6 +574,7 @@ private:
     std::unique_ptr<EventSource> deferEvent_;
     std::unique_ptr<EventSource> deferredPreload_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> event_;
+    std::vector<std::unique_ptr<HandlerTableEntry<EventHandler>>> contextEvents_;
     CustomPhraseDict customPhrase_;
     SymbolDict symbols_;
     WorkerThread worker_;

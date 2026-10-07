@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- buildTypes.debug resValue aliases also reach the separate test APK.
+         Give that APK its own targets; production resources stay unchanged. -->
+    <item name="ic_launcher_debug" type="mipmap">@android:drawable/sym_def_app_icon</item>
+    <item name="ic_launcher_round_debug" type="mipmap">@android:drawable/sym_def_app_icon</item>
+    <string name="app_name_debug">Fcitx5 personalization tests</string>
+</resources>

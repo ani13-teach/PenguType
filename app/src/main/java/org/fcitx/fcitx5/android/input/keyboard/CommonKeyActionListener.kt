@@ -108,12 +108,18 @@ class CommonKeyActionListener :
                     when (langSwitchKeyBehavior) {
                         LangSwitchBehavior.Enumerate -> {
                             service.postFcitxJob {
-                                if (enabledIme().size < 2) {
+                                val target = nextLanguageInputMethod(
+                                    enabledIme().map { it.uniqueName }, currentIme().uniqueName
+                                )
+                                if (target == null) {
                                     service.lifecycleScope.launch {
                                         service.showDialog(AddMoreInputMethodsPrompt.build(context))
                                     }
                                 } else {
-                                    enumerateIme()
+                                    // Desktop enumeration may skip the English IME or no-op
+                                    // with two entries. Select explicitly on the active Android
+                                    // input context instead of the most recently focused one.
+                                    activateIme(target)
                                 }
                             }
                         }

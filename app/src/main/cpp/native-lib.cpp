@@ -30,6 +30,7 @@
 #include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/standardpath.h>
 #include <fcitx-utils/stringutils.h>
+#include <fcitx-utils/utf8.h>
 #include <fcitx-config/iniparser.h>
 
 #include <unicode_public.h>
@@ -399,6 +400,13 @@ public:
     void setCapabilityFlags(uint64_t flags) {
         if (!p_frontend) return;
         p_frontend->call<fcitx::IAndroidFrontend::setCapabilityFlags>(flags);
+    }
+
+    void updatePersonalizationContext(int64_t editorEpoch, int64_t revision,
+                                      std::string leftText, bool reliable) {
+        if (!p_frontend) return;
+        p_frontend->call<fcitx::IAndroidFrontend::updatePersonalizationContext>(
+                editorEpoch, revision, std::move(leftText), reliable);
     }
 
     std::vector<ActionEntity> statusAreaActions() {
@@ -1041,6 +1049,47 @@ JNIEXPORT void JNICALL
 Java_org_fcitx_fcitx5_android_core_Fcitx_setCapabilityFlags(JNIEnv *env, jclass clazz, jlong flags) {
     RETURN_IF_NOT_RUNNING
     Fcitx::Instance().setCapabilityFlags(static_cast<uint64_t>(flags));
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_org_fcitx_fcitx5_android_core_Fcitx_updatePersonalizationContext(
+        JNIEnv *env, jclass clazz, jlong editorEpoch, jlong revision,
+        jstring leftText, jboolean reliable) {
+    RETURN_IF_NOT_RUNNING
+    std::string utf8;
+    bool valid = reliable == JNI_TRUE && leftText != nullptr;
+    // GetStringUTFChars produces JNI modified UTF-8, invalid for supplementary characters.
+    // Convert UTF-16 explicitly, reject malformed pairs and bound even direct JNI callers.
+    if (valid) {
+        const auto length = env->GetStringLength(leftText);
+        if (length > 256) {
+            valid = false;
+        } else {
+            const auto *chars = env->GetStringChars(leftText, nullptr);
+            if (!chars) {
+                Fcitx::Instance().updatePersonalizationContext(static_cast<int64_t>(editorEpoch),
+                        static_cast<int64_t>(revision), {}, false);
+                return; // Preserve the pending JVM exception, but clear the old snapshot.
+            }
+            for (jsize i = 0; i < length && valid; ++i) {
+                uint32_t codepoint = chars[i];
+                if (codepoint >= 0xd800 && codepoint <= 0xdbff) {
+                    if (i + 1 == length || chars[i + 1] < 0xdc00 || chars[i + 1] > 0xdfff) {
+                        valid = false;
+                    } else {
+                        codepoint = 0x10000 + ((codepoint - 0xd800) << 10) + (chars[++i] - 0xdc00);
+                    }
+                } else if (codepoint >= 0xdc00 && codepoint <= 0xdfff) {
+                    valid = false;
+                }
+                if (valid) utf8 += fcitx::utf8::UCS4ToUTF8(codepoint);
+            }
+            env->ReleaseStringChars(leftText, chars);
+        }
+    }
+    Fcitx::Instance().updatePersonalizationContext(static_cast<int64_t>(editorEpoch),
+            static_cast<int64_t>(revision), valid ? std::move(utf8) : std::string(), valid);
 }
 
 extern "C"
