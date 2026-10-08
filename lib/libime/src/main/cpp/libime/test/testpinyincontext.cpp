@@ -684,6 +684,110 @@ private:
     State empty_{};
 };
 
+void testDianyingComposition() {
+    // Real candidates with controlled atom boundaries, independent of sc.dict.
+    const std::string dian = "\u7535", ying = "\u5f71", movie = dian + ying;
+    PinyinIME ime(std::make_unique<PinyinDictionary>(),
+                  std::make_unique<UserLanguageModel>(LIBIME_BINARY_DIR "/data/sc.lm"));
+    for (const auto &[pinyin, word] : std::vector<std::pair<std::string, std::string>>{
+             {"dian", dian}, {"ying", ying}, {"dian'ying", movie}}) {
+        ime.dict()->addWord(PinyinDictionary::SystemDict, pinyin, word);
+    }
+    PinyinContext c(&ime);
+    const auto selectDefault = [&](const std::string &word) {
+        const auto index = candidateIndex(c, word);
+        c.selectCandidatesToCursor(index, PinyinSelectionIntent::ExplicitDefault,
+                                   c.candidateFeatureToCursor(index));
+    };
+    const auto checkWhole = [&](PinyinSelectionIntent intent) {
+        FCITX_ASSERT(c.selected() && c.selectedSentence() == movie);
+        const auto spans = c.learningSpans();
+        FCITX_ASSERT(spans.size() == 3);
+        const auto &whole = spans.back();
+        FCITX_ASSERT(whole.chosen.from == 0 && whole.chosen.to == 8 &&
+                     whole.chosen.input == "dianying" && whole.chosen.text == movie &&
+                     whole.chosen.encodedPinyin == encoded("dian'ying") &&
+                     whole.chosen.kind == PinyinInputKind::Full &&
+                     whole.chosen.parts.empty() && whole.intent == intent);
+        FCITX_ASSERT(spans[0].chosen.text == dian && spans[0].chosen.input == "dian" &&
+                     spans[0].chosen.from == 0 && spans[0].chosen.to == 4 &&
+                     spans[0].chosen.encodedPinyin == encoded("dian"));
+        FCITX_ASSERT(spans[1].chosen.text == ying && spans[1].chosen.input == "ying" &&
+                     spans[1].chosen.from == 4 && spans[1].chosen.to == 8 &&
+                     spans[1].chosen.encodedPinyin == encoded("ying"));
+        checkParts(spans[0].chosen);
+        checkParts(spans[1].chosen);
+        FCITX_ASSERT(spans[1].intent == PinyinSelectionIntent::ExplicitDefault);
+    };
+
+    c.type("dianying");
+    auto shown = c.candidateFeatureToCursor(candidateIndex(c, movie, "dian'ying"));
+    c.selectCandidatesToCursor(candidateIndex(c, dian, "dian"),
+                              PinyinSelectionIntent::ExplicitAlternative, shown);
+    auto spans = c.learningSpans();
+    FCITX_ASSERT(!c.selected() && c.selectedLength() == 4 && spans.size() == 1);
+    FCITX_ASSERT(spans.front().chosen.text == dian &&
+                 spans.front().intent == PinyinSelectionIntent::ExplicitDefault);
+    selectDefault(ying);
+    checkWhole(PinyinSelectionIntent::ExplicitAlternative);
+    FCITX_ASSERT(c.learningSpans().front().intent == PinyinSelectionIntent::ExplicitDefault);
+
+    c.cancel();
+    FCITX_ASSERT(!c.selected() && c.learningSpans().size() == 1);
+    c.cancelTill(0);
+    FCITX_ASSERT(c.learningSpans().empty());
+    // The single-character filter can make both selections visible defaults.
+    selectDefault(dian);
+    FCITX_ASSERT(c.learningSpans().size() == 1);
+    selectDefault(ying);
+    checkWhole(PinyinSelectionIntent::ExplicitAlternative);
+    FCITX_ASSERT(c.learningSpans().front().intent == PinyinSelectionIntent::ExplicitDefault);
+    c.clear();
+    FCITX_ASSERT(c.learningSpans().empty());
+
+    c.type("dianying");
+    c.selectCandidatesToCursor(candidateIndex(c, dian),
+                              PinyinSelectionIntent::ExplicitAlternative, {});
+    FCITX_ASSERT(c.learningSpans().front().intent == PinyinSelectionIntent::Passive);
+    selectDefault(ying);
+    checkWhole(PinyinSelectionIntent::ExplicitDefault);
+    FCITX_ASSERT(c.learningSpans().front().intent == PinyinSelectionIntent::Passive);
+    // Cancelling the unreliable prefix and reselecting must replace its evidence.
+    c.cancelTill(0);
+    selectDefault(dian);
+    selectDefault(ying);
+    checkWhole(PinyinSelectionIntent::ExplicitAlternative);
+    c.clear();
+
+    c.type("dianying");
+    c.selectCandidatesToCursor(candidateIndex(c, dian)); // Passive selection.
+    selectDefault(ying);
+    FCITX_ASSERT(c.selected() && c.learningSpans().size() == 2);
+    FCITX_ASSERT(std::ranges::none_of(c.learningSpans(), [](const auto &span) {
+        return span.intent == PinyinSelectionIntent::ExplicitAlternative;
+    }));
+    c.clear();
+
+    // Phonetic text supplied without a matching candidate has no real parts.
+    c.type("dianying");
+    c.selectCustom(4, dian, encoded("tian"), PinyinSelectionIntent::ExplicitDefault, {});
+    FCITX_ASSERT(c.learningSpans().front().chosen.parts.empty());
+    selectDefault(ying);
+    spans = c.learningSpans();
+    FCITX_ASSERT(c.selected() && spans.size() == 3 && spans.back().chosen.parts.empty());
+    FCITX_ASSERT(std::ranges::none_of(spans, [](const auto &span) {
+        return span.intent == PinyinSelectionIntent::ExplicitAlternative;
+    }));
+    c.clear();
+
+    // Clearing and choosing the complete default once must remain weak.
+    c.type("dianying");
+    selectDefault(movie);
+    spans = c.learningSpans();
+    FCITX_ASSERT(c.selected() && spans.size() == 1 && spans.front().chosen.text == movie &&
+                 spans.front().intent == PinyinSelectionIntent::ExplicitDefault);
+}
+
 void testExplicitComposition() {
     // Only fixture words: sentence segmentation is independent of sc.dict contents.
     PinyinIME ime(std::make_unique<PinyinDictionary>(),
@@ -721,10 +825,11 @@ void testExplicitComposition() {
     FCITX_ASSERT(spans.back().chosen.input == input && spans.back().chosen.text == text);
     FCITX_ASSERT(spans.back().chosen.encodedPinyin == encoded(pinyin));
     FCITX_ASSERT(spans.back().chosen.parts.empty());
-    for (size_t i = 0; i + 1 < spans.size(); ++i) { checkParts(spans[i].chosen); }
-    FCITX_ASSERT(std::ranges::none_of(spans, [](const auto &span) {
-        return span.intent == PinyinSelectionIntent::ExplicitAlternative;
-    }));
+    for (size_t i = 0; i + 1 < spans.size(); ++i) {
+        checkParts(spans[i].chosen);
+        FCITX_ASSERT(spans[i].intent == PinyinSelectionIntent::ExplicitDefault);
+    }
+    FCITX_ASSERT(spans.back().intent == PinyinSelectionIntent::ExplicitAlternative);
     c.learn({false, false});
     FCITX_ASSERT(!ime.dict()->lookupWord(PinyinDictionary::UserDict, pinyin, text));
     FCITX_ASSERT(!ime.model()->history().containsBigram("纳荷", "兰泽"));
@@ -739,7 +844,7 @@ void testExplicitComposition() {
     FCITX_ASSERT(ime.dict()->lookupWord(PinyinDictionary::UserDict, pinyin, text));
     c.clear();
 
-    // A full strong preference requires every component to be reliably different.
+    // Reliable alternative components also preserve the whole composition preference.
     c.type("nahelanze");
     auto shown = c.candidateFeatureToCursor(candidateIndex(c, "那喝"));
     c.selectCandidatesToCursor(candidateIndex(c, "纳荷"),
@@ -1122,6 +1227,7 @@ int main() {
 
     testRankingBaseScore();
     testPersonalization();
+    testDianyingComposition();
     testExplicitComposition();
     return 0;
 }

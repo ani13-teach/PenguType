@@ -883,6 +883,28 @@ void testPersonalizationClosedLoop(Instance *instance,
             return hex(key);
         };
 
+        // Fixed fixture orders make the visible defaults reproducible. Matching
+        // custom phrases are merged with real native candidates and keep their parts.
+        const std::string dian = "\u7535", ying = "\u5f71", movie = dian + ying;
+        type("dianying");
+        FCITX_ASSERT(ic->inputPanel().candidateList()->candidate(0).text().toString() == movie);
+        FCITX_ASSERT(findCandidateOrDie(ic, dian) > 0);
+        const auto movieScoreBefore = preferenceScore(movie);
+        const auto beforeComposition = snapshot();
+        FCITX_ASSERT(lasting(beforeComposition, "dianying", movie) == 0);
+        findAndSelectCandidate(ic, dian);
+        FCITX_ASSERT(snapshot() == beforeComposition);
+        FCITX_ASSERT(ic->inputPanel().candidateList()->candidate(0).text().toString() == ying);
+        select(ying, movie);
+        const auto composed = snapshot();
+        FCITX_ASSERT(lasting(composed, "dianying", movie) > 0);
+        FCITX_ASSERT(lasting(composed, "dian", dian) == 0);
+        FCITX_ASSERT(lasting(composed, "ying", ying) == 0);
+        type("dianying");
+        // A single completed composition must already raise the queried preference.
+        FCITX_ASSERT(preferenceScore(movie) > movieScoreBefore);
+        ic->reset();
+
         // Both template files are loaded; neither custom-only order-1 entry
         // may take a hard slot before it earns actual alternative selections.
         type("nh");
@@ -1387,6 +1409,9 @@ void testPersonalizationClosedLoop(Instance *instance,
         FCITX_ASSERT(failing.bad());
         FCITX_ASSERT(pinyin->callWithSignature<bool()>("PinyinEngine::preferencesDirty"));
         const auto expected = snapshot();
+        FCITX_ASSERT(lasting(expected, "dianying", movie) > 0);
+        FCITX_ASSERT(lasting(expected, "dian", dian) == 0);
+        FCITX_ASSERT(lasting(expected, "ying", ying) == 0);
         // Existing setupTestingEnvironment disables user writes. A failed
         // atomic save must leave the in-memory store available for retry.
         pinyin->save();
@@ -1564,7 +1589,7 @@ int main() {
              {"pinyin/user.preferences", "FCITX_PREFERENCES 1\nR 0\nC 0\nL 0\nP 0\nEND\n"},
              {"pinyin/user.dict", ""},
              {"pinyin/user.history", ""},
-             {"pinyin/customphrase", "nh,1=模板甲\nnh,1=模板乙\n"}}) {
+             {"pinyin/customphrase", "nh,1=模板甲\nnh,1=模板乙\ndianying,1=\u7535\u5f71\nying,1=\u5f71\n"}}) {
         std::ofstream out(fixtureRoot / "test/personalization" / path);
         out << text;
         out.flush();

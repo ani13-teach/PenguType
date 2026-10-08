@@ -1038,7 +1038,9 @@ std::vector<PinyinLearningSpan> PinyinContext::learningSpans() const {
         // A composed snapshot has no single lattice path. Keep its atom list
         // empty rather than accidentally retaining the first selection's parts.
         whole.parts.clear();
-        bool allStrong = true;
+        // Completing several reliable explicit selections expresses a preference
+        // for the whole composition, even when individual atoms are defaults.
+        bool reliableEvidence = true;
         bool full = false, abbreviated = false, correction = false;
         for (const auto &selection : d->selectionLearning_) {
             whole.encodedPinyin += selection.chosen.encodedPinyin;
@@ -1047,16 +1049,17 @@ std::vector<PinyinLearningSpan> PinyinContext::learningSpans() const {
             abbreviated = abbreviated || selection.chosen.kind == PinyinInputKind::Abbreviated ||
                           selection.chosen.kind == PinyinInputKind::Mixed;
             correction = correction || selection.chosen.kind == PinyinInputKind::Correction;
-            allStrong = allStrong && !selection.spans.empty() &&
+            reliableEvidence = reliableEvidence && !selection.chosen.parts.empty() &&
+                !selection.spans.empty() &&
                 std::ranges::all_of(selection.spans, [](const auto &span) {
-                    return span.intent == PinyinSelectionIntent::ExplicitAlternative;
+                    return span.intent != PinyinSelectionIntent::Passive;
                 });
         }
         whole.kind = correction ? PinyinInputKind::Correction
             : full && abbreviated ? PinyinInputKind::Mixed
             : abbreviated ? PinyinInputKind::Abbreviated : PinyinInputKind::Full;
         if (whole.encodedPinyin.size() <= 32) {
-            spans.push_back({std::move(whole), allStrong
+            spans.push_back({std::move(whole), reliableEvidence
                 ? PinyinSelectionIntent::ExplicitAlternative
                 : PinyinSelectionIntent::ExplicitDefault});
         }
