@@ -36,8 +36,11 @@ public:
 
     FCITX_DECLARE_VIRTUAL_DTOR_MOVE(HistoryBigram);
 
+    // Reads legacy formats 1-4 and the budgeted eight-tier format 5.
+    // A failed binary/text load leaves the current history unchanged.
     void load(std::istream &in);
     void loadText(std::istream &in);
+    // Writes format 5; older libime versions cannot read the result.
     void save(std::ostream &out);
     void dump(std::ostream &out);
     void clear();
@@ -81,6 +84,13 @@ public:
     float unigramFrequency(WordWithCodeView word) const;
 
     /**
+     * Weighted number of retained physical records supporting this word.
+     * Repetitions and compatible codes within a record count only once.
+     * Unlike unigramFrequency(), this measures independent record support.
+     */
+    float recordFrequency(WordWithCodeView word) const;
+
+    /**
      * Query the weighted frequency of the bigram.
      *
      * @since 1.1.14
@@ -102,6 +112,9 @@ public:
     int32_t rawBigramFrequency(WordWithCodeView prev,
                                WordWithCodeView cur) const;
 
+    // Records are bounded to 256 words / 16 KiB of word+code payload.
+    // Long valid submissions split at whole-word boundaries. Each chunk is
+    // an independent record; its boundary ends the previous context.
     void addWithContext(const std::vector<WordWithCode> &context,
                         std::vector<WordWithCode> newSentence);
 

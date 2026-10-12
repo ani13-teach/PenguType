@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ios>
 #include <istream>
+#include <limits>
 #include <ostream>
 #include <stdexcept>
 #include <boost/iostreams/categories.hpp>
@@ -42,6 +43,31 @@ private:
 };
 
 namespace details {
+
+// Boost's ostream adapter writes directly to rdbuf(), which does not set the
+// owning ostream's failure flags on a short write. Use checked writes so a
+// footer failure cannot be lost while the filter chain is being closed.
+struct CheckedOStreamSink {
+    using char_type = char;
+    struct category : boost::iostreams::sink_tag,
+                      boost::iostreams::flushable_tag {};
+    std::ostream *stream;
+
+    std::streamsize write(const char *data, std::streamsize size) {
+        stream->write(data, size);
+        if (!*stream) {
+            throw std::ios_base::failure("Failed to write compressed data");
+        }
+        return size;
+    }
+    bool flush() {
+        stream->flush();
+        if (!*stream) {
+            throw std::ios_base::failure("Failed to flush compressed data");
+        }
+        return true;
+    }
+};
 
 enum class ZSTDResult {
     StreamEnd,
@@ -124,7 +150,11 @@ private:
 
 class ZSTDDecompressorImpl : public ZSTDFilterBase {
 public:
-    ZSTDDecompressorImpl() : dstream_(ZSTD_createDStream()) { reset(); }
+    explicit ZSTDDecompressorImpl(
+        size_t maxOutputBytes = std::numeric_limits<size_t>::max())
+        : dstream_(ZSTD_createDStream()), maxOutputBytes_(maxOutputBytes) {
+        reset();
+    }
     bool filter(const char *&src_begin, const char *src_end, char *&dest_begin,
                 char *dest_end, bool flush) {
         before(src_begin, src_end, dest_begin, dest_end);
@@ -138,19 +168,55 @@ private:
     void reset() {
         ZSTDFilterBase::reset();
         ZSTDError::check(ZSTD_initDStream(dstream_.get()));
+        outputBytes_ = 0;
+        hasInput_ = false;
+        frameComplete_ = false;
+        if (maxOutputBytes_ != std::numeric_limits<size_t>::max()) {
+            // Keep the default compressor's 2 MiB streaming window usable,
+            // but never allow a finite-budget decoder more than 64 MiB.
+            int windowLog = 21;
+            while (windowLog < 26 &&
+                   (size_t{1} << windowLog) < maxOutputBytes_) {
+                ++windowLog;
+            }
+            ZSTDError::check(ZSTD_DCtx_setParameter(
+                dstream_.get(), ZSTD_d_windowLogMax, windowLog));
+        }
     }
 
     ZSTDResult inflate(bool finish) {
+        // Do not start an empty next frame after completing the last one.
+        if (in_.size == 0 && frameComplete_) {
+            return finish ? ZSTDResult::StreamEnd : ZSTDResult::Okay;
+        }
+        hasInput_ = hasInput_ || in_.size != 0;
         // need loop since iostream code cannot handle short reads
         do {
+            const size_t previousOutput = out_.pos;
             size_t result = ZSTD_decompressStream(dstream_.get(), &out_, &in_);
+            const size_t produced = out_.pos - previousOutput;
+            // Subtract first so even a size_t-sized budget cannot overflow.
+            if (produced > maxOutputBytes_ - outputBytes_) {
+                throw std::invalid_argument("ZSTD output exceeds size limit");
+            }
+            outputBytes_ += produced;
             ZSTDError::check(result);
+            frameComplete_ = result == 0;
         } while (in_.pos < in_.size && out_.pos < out_.size);
-        return finish && in_.size == 0 && out_.pos == 0 ? ZSTDResult::StreamEnd
-                                                        : ZSTDResult::Okay;
+        if (finish && in_.size == 0 && out_.pos == 0) {
+            if (hasInput_ && !frameComplete_) {
+                throw std::invalid_argument("Truncated ZSTD frame");
+            }
+            return ZSTDResult::StreamEnd;
+        }
+        return ZSTDResult::Okay;
     }
 
     fcitx::UniqueCPtr<ZSTD_DStream, &ZSTD_freeDStream> dstream_;
+    const size_t maxOutputBytes_;
+    size_t outputBytes_ = 0;
+    bool hasInput_ = false;
+    bool frameComplete_ = false;
 };
 
 } // namespace details
@@ -180,21 +246,35 @@ public:
     using char_type = typename base_type::char_type;
     using category = typename base_type::category;
     ZSTDDecompressor(std::streamsize buffer_size =
-                         boost::iostreams::default_device_buffer_size)
-        : base_type(buffer_size) {}
+                         boost::iostreams::default_device_buffer_size,
+                     size_t maxOutputBytes = std::numeric_limits<size_t>::max())
+        : base_type(buffer_size, maxOutputBytes) {}
 };
 BOOST_IOSTREAMS_PIPABLE(ZSTDDecompressor, 0)
 
 template <typename Callback>
-inline void readZSTDCompressed(std::istream &in, const Callback &callback) {
+inline void
+readZSTDCompressed(std::istream &in, const Callback &callback,
+                   size_t maxOutputBytes = std::numeric_limits<size_t>::max()) {
     boost::iostreams::filtering_istreambuf compressBuf;
-    compressBuf.push(ZSTDDecompressor());
+    compressBuf.push(ZSTDDecompressor(
+        boost::iostreams::default_device_buffer_size, maxOutputBytes));
     compressBuf.push(in);
     std::istream compressIn(&compressBuf);
+    // Stream reads may otherwise swallow filter exceptions into badbit.
+    compressIn.exceptions(std::ios::badbit);
     callback(compressIn);
-    // We don't want to read any data, but only trigger the zstd footer
-    // handling, which validates CRC.
-    compressIn.peek();
+    if (compressIn.bad()) {
+        throw std::invalid_argument("Failed to load dict data");
+    }
+    // Validate every footer (including concatenated frames), even if the
+    // callback stopped early or left failbit/eofbit set. Discard in chunks;
+    // never allocate storage proportional to the decompressed size.
+    compressIn.clear();
+    compressIn.exceptions(std::ios::badbit);
+    char remaining[4096];
+    while (compressIn.read(remaining, sizeof(remaining))) {
+    }
     if (compressIn.bad()) {
         throw std::invalid_argument("Failed to load dict data");
     }
@@ -204,9 +284,17 @@ template <typename Callback>
 inline void writeZSTDCompressed(std::ostream &out, const Callback &callback) {
     boost::iostreams::filtering_streambuf<boost::iostreams::output> compressBuf;
     compressBuf.push(ZSTDCompressor());
-    compressBuf.push(out);
+    compressBuf.push(details::CheckedOStreamSink{&out});
     std::ostream compressOut(&compressBuf);
+    compressOut.exceptions(std::ios::badbit | std::ios::failbit);
     callback(compressOut);
+    // Close explicitly: the destructor cannot report a failed final frame
+    // write. A disk-full error during footer output must not look successful.
+    compressOut.flush();
+    compressBuf.reset();
+    if (!out) {
+        throw std::ios_base::failure("Failed to save compressed data");
+    }
 }
 
 } // namespace libime

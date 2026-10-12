@@ -7,6 +7,7 @@ set(LIBIME_SINGLE_FILE_TEST
     testpinyinencoder
     testinputbuffer
     testhistorybigram
+    testhistorylearning
     testshuangpinprofile
     testtrie
     testautophrasedict
@@ -31,6 +32,9 @@ foreach(TESTCASE ${LIBIME_SINGLE_FILE_TEST})
     add_test(NAME ${TESTCASE}
              COMMAND ${TESTCASE})
 endforeach()
+
+# The regression fixture writer directly instantiates the private ZSTD filter.
+target_link_libraries(testhistorylearning Boost::iostreams PkgConfig::ZSTD)
 
 if (ENABLE_DATA)
     add_dependencies(testpinyinime_unit lm)

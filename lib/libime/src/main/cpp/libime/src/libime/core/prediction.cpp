@@ -101,7 +101,11 @@ Prediction::predictWithScore(const State &state,
     }
 
     if (d->bigram_) {
-        d->bigram_->fillPredict(words, sentence, maxSize);
+        // Keep a separate budget so system candidates cannot exclude learned
+        // words before scoring. Merge also removes duplicates across sources.
+        std::unordered_set<std::string> historyWords;
+        d->bigram_->fillPredict(historyWords, sentence, maxSize);
+        words.merge(historyWords);
     }
 
     std::vector<std::pair<std::string, float>> temps;

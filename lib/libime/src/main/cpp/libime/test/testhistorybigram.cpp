@@ -14,6 +14,7 @@
 #include <fcitx-utils/log.h>
 #include <fcitx-utils/stringutils.h>
 #include "libime/core/historybigram.h"
+#include "libime/core/userlanguagemodel.h"
 
 namespace {
 
@@ -118,6 +119,9 @@ void testOverflow() {
     for (auto i : std::views::iota(0, total)) {
         history.add({std::to_string(i)});
     }
+    constexpr int capacity = 128 + 8192 + 65536;
+    FCITX_ASSERT(history.rawUnigramFrequency({"<s>", ""}) == capacity);
+    FCITX_ASSERT(history.rawUnigramFrequency({"</s>", ""}) == capacity);
     std::stringstream dump;
     history.dump(dump);
     int i;
@@ -326,6 +330,179 @@ void testAppend() {
         << lines[1];
 }
 
+void testPredictAcrossPools() {
+    using namespace libime;
+    HistoryBigram history;
+    history.add({"context", "old"});
+    for (int i = 0; i < 8191; ++i) {
+        history.add({"filler"});
+    }
+    history.add({"context", "middle"});
+    for (int i = 0; i < 127; ++i) {
+        history.add({"filler"});
+    }
+    history.add({"context", "recent"});
+
+    std::unordered_set<std::string> words;
+    history.fillPredict(words, {"context"}, 0);
+    FCITX_ASSERT(words ==
+                 std::unordered_set<std::string>{"old", "middle", "recent"});
+    words.clear();
+    history.fillPredict(words, {"context"}, 1);
+    FCITX_ASSERT(words == std::unordered_set<std::string>{"recent"});
+    words.clear();
+    history.fillPredict(words, {"context"}, 2);
+    FCITX_ASSERT(words ==
+                 std::unordered_set<std::string>{"recent", "middle"});
+
+    words = {"external"};
+    history.fillPredict(words, {"context"}, 1);
+    FCITX_ASSERT(words == std::unordered_set<std::string>{"external"});
+    history.fillPredict(words, {"context"}, 2);
+    FCITX_ASSERT(words ==
+                 std::unordered_set<std::string>{"external", "recent"});
+    words = {"recent"};
+    history.fillPredict(words, {"context"}, 2);
+    FCITX_ASSERT(words ==
+                 std::unordered_set<std::string>{"recent", "middle"});
+    words.clear();
+    history.fillPredict(words, {"missing"}, 1);
+    FCITX_ASSERT(words.empty());
+
+    std::stringstream data;
+    history.save(data);
+    HistoryBigram loaded;
+    loaded.load(data);
+    loaded.fillPredict(words, {"context"}, 1);
+    FCITX_ASSERT(words == std::unordered_set<std::string>{"recent"});
+}
+
+void testBoundaryStatistics() {
+    using namespace libime;
+    HistoryBigram history;
+    constexpr int total = 128 + 8192 + 1;
+    for (int i = 0; i < total; ++i) {
+        history.add({"word", "tail"});
+    }
+    FCITX_ASSERT(history.rawUnigramFrequency({"<s>", ""}) == total);
+    FCITX_ASSERT(history.rawUnigramFrequency({"</s>", ""}) == total);
+    FCITX_ASSERT(history.unigramFrequency({"<s>", ""}) ==
+                 history.bigramFrequency({"<s>", ""}, {"word", ""}));
+    FCITX_ASSERT(history.unigramFrequency({"</s>", ""}) ==
+                 history.bigramFrequency({"tail", ""}, {"</s>", ""}));
+
+    const float before = history.score("", "word");
+    std::stringstream data;
+    history.save(data);
+    HistoryBigram loaded;
+    loaded.load(data);
+    FCITX_ASSERT(std::abs(before - loaded.score("", "word")) < 1e-6F);
+    FCITX_ASSERT(history.unigramFrequency({"<s>", ""}) ==
+                 loaded.unigramFrequency({"<s>", ""}));
+
+    history.addWithContext({{"tail", ""}}, {{"appended", ""}});
+    FCITX_ASSERT(history.rawUnigramFrequency({"<s>", ""}) == total);
+    FCITX_ASSERT(history.rawUnigramFrequency({"</s>", ""}) == total);
+    history.forget("appended");
+    FCITX_ASSERT(history.rawUnigramFrequency({"<s>", ""}) == total - 1);
+    FCITX_ASSERT(history.rawUnigramFrequency({"</s>", ""}) == total - 1);
+    history.forget("word");
+    FCITX_ASSERT(history.rawUnigramFrequency({"<s>", ""}) == 0);
+    FCITX_ASSERT(history.rawUnigramFrequency({"</s>", ""}) == 0);
+
+    history.add({"fresh"});
+    history.clear();
+    history.add({"fresh"});
+    FCITX_ASSERT(history.rawUnigramFrequency({"<s>", ""}) == 1);
+    FCITX_ASSERT(history.rawUnigramFrequency({"</s>", ""}) == 1);
+}
+
+void testCodeFieldMatching() {
+    using namespace libime;
+    HistoryBigram history;
+    history.addWithCode({{"prev", "p1"}, {"next", "abc"}});
+    history.addWithCode({{"prev", "p2"}, {"next", "bc"}});
+    // Legacy records without codes remain valid for queries with any code.
+    history.add({"prev", "next"});
+
+    FCITX_ASSERT(history.rawUnigramFrequency({"next", "bc"}) == 2);
+    FCITX_ASSERT(history.rawBigramFrequency({"prev", ""}, {"next", "bc"}) ==
+                 2);
+    FCITX_ASSERT(history.rawBigramFrequency({"prev", ""}, {"next", "abc"}) ==
+                 2);
+    FCITX_ASSERT(history.rawBigramFrequency({"prev", ""}, {"next", "c"}) ==
+                 1);
+    FCITX_ASSERT(history.rawBigramFrequency({"prev", "p1"}, {"next", "bc"}) ==
+                 1);
+    FCITX_ASSERT(history.rawBigramFrequency({"prev", ""}, {"next", ""}) == 3);
+    FCITX_ASSERT(history.rawBigramFrequency({"prev", "p1"}, {"next", ""}) ==
+                 2);
+
+    HistoryBigram sentenceStart;
+    sentenceStart.addWithCode({{"next", "abc"}});
+    FCITX_ASSERT(sentenceStart.rawBigramFrequency({"<s>", ""},
+                                                 {"next", "bc"}) == 0);
+    FCITX_ASSERT(sentenceStart.scoreWithCode({"", ""}, {"next", "bc"}) ==
+                 sentenceStart.unknownPenalty());
+    FCITX_ASSERT(sentenceStart.scoreWithCode({"", ""}, {"next", "abc"}) >
+                 sentenceStart.unknownPenalty());
+}
+
+void testUserModelLoadOptions() {
+    using namespace libime;
+    HistoryBigram source;
+    source.add({"prev", "next"});
+    for (bool onlyUnigram : {false, true}) {
+        for (bool historyOnlyUnigram : {false, true}) {
+            UserLanguageModel model;
+            model.setUseOnlyUnigram(onlyUnigram);
+            // The exposed history can also be configured independently.
+            model.history().setUseOnlyUnigram(historyOnlyUnigram);
+            model.setHistoryWeight(0.3F);
+            model.history().setUnknownPenalty(-9.0F);
+            model.history().add({"prev", "next"});
+            const float before = model.history().score("prev", "next");
+            std::stringstream data;
+            source.save(data);
+            model.load(data);
+            FCITX_ASSERT(model.useOnlyUnigram() == onlyUnigram);
+            FCITX_ASSERT(model.history().useOnlyUnigram() ==
+                         historyOnlyUnigram);
+            FCITX_ASSERT(model.historyWeight() == 0.3F);
+            FCITX_ASSERT(model.history().unknownPenalty() == -9.0F);
+            FCITX_ASSERT(model.history().rawUnigramFrequency({"next", ""}) ==
+                         1);
+            FCITX_ASSERT(std::abs(before -
+                                  model.history().score("prev", "next")) <
+                         1e-6F);
+
+            const auto serialized = data.str();
+            for (const auto &invalidData :
+                 {std::string("invalid history"),
+                  serialized.substr(0, serialized.size() / 2)}) {
+                std::stringstream invalid(invalidData);
+                bool threw = false;
+                try {
+                    model.load(invalid);
+                } catch (const std::exception &) {
+                    threw = true;
+                }
+                FCITX_ASSERT(threw);
+                FCITX_ASSERT(model.useOnlyUnigram() == onlyUnigram);
+                FCITX_ASSERT(model.history().useOnlyUnigram() ==
+                             historyOnlyUnigram);
+                FCITX_ASSERT(model.historyWeight() == 0.3F);
+                FCITX_ASSERT(model.history().unknownPenalty() == -9.0F);
+                FCITX_ASSERT(model.history().rawUnigramFrequency({"next", ""}) ==
+                             1);
+                FCITX_ASSERT(std::abs(before -
+                                      model.history().score("prev", "next")) <
+                             1e-6F);
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -339,5 +516,9 @@ int main() {
     testWithEmptyAndNonEmptyCode();
     testWithCodePredict();
     testAppend();
+    testPredictAcrossPools();
+    testBoundaryStatistics();
+    testCodeFieldMatching();
+    testUserModelLoadOptions();
     return 0;
 }
