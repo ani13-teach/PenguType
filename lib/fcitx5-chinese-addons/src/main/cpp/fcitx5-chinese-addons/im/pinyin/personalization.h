@@ -40,6 +40,9 @@ public:
     PreferenceStore(PreferenceStore &&) noexcept;
     PreferenceStore &operator=(PreferenceStore &&) noexcept;
 
+    // Full/abbreviated/mixed inputs share bounded explicit word preferences
+    // only with the same nonempty resolved pronunciation and scheme. Correction
+    // inputs and pronunciation-less custom entries keep exact-input strength.
     float score(const Query &) const;
     // One completed, non-sensitive submission = one event, including an empty
     // batch. Duplicate identities within a batch count once (strongest intent).
@@ -48,8 +51,9 @@ public:
     // Replays the most recent 64 events without this batch, including its
     // decay and saturation effects. IDs are process-local and not persisted.
     bool undo(LearningId);
-    // Removes this exact input/scheme/kind/pronunciation identity in every
-    // context and its shared lexical evidence. Establishes a new undo boundary.
+    // Ordinary inputs: removes every spelling of this text/pronunciation/scheme
+    // in every context. Correction or unknown-reading inputs: exact identity
+    // only. Also clears shared lexical evidence; establishes a new undo boundary.
     void forget(const Query &);
     void setManualPin(const std::string &input, const std::string &text,
                       bool pinned);

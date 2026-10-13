@@ -883,6 +883,31 @@ void testPersonalizationClosedLoop(Instance *instance,
             return hex(key);
         };
 
+        // A full-pinyin alternative must carry its real resolved pronunciation
+        // into mixed/abbreviated candidate ranking, not merely exact-code history.
+        const std::string pharmacy = "\u5236\u836f";
+        type("zhiy");
+        const auto mixedRankBefore = findCandidateOrDie(ic, pharmacy);
+        const auto mixedScoreBefore = preferenceScore(pharmacy);
+        FCITX_ASSERT(mixedRankBefore > 0);
+        ic->reset();
+        type("zhiyao");
+        FCITX_ASSERT(ic->inputPanel().candidateList()->candidate(0).text().toString()
+                     == "\u53ea\u8981");
+        select(pharmacy);
+        type("zhiy");
+        FCITX_ASSERT(preferenceScore(pharmacy) > mixedScoreBefore + 7.0F);
+        FCITX_ASSERT(findCandidateOrDie(ic, pharmacy) < mixedRankBefore);
+        auto *pharmacyList = ic->inputPanel().candidateList().get();
+        pharmacyList->toActionable()->triggerAction(
+            pharmacyList->toBulk()->candidateFromAll(findCandidateOrDie(ic, pharmacy)), 0);
+        FCITX_ASSERT(lasting(snapshot(), "zhiyao", pharmacy) == 0);
+        ic->reset();
+        type("zhiyao");
+        findCandidateOrDie(ic, pharmacy);
+        FCITX_ASSERT(preferenceScore(pharmacy) == 0.0F);
+        ic->reset();
+
         // Fixed fixture orders make the visible defaults reproducible. Matching
         // custom phrases are merged with real native candidates and keep their parts.
         const std::string dian = "\u7535", ying = "\u5f71", movie = dian + ying;
@@ -1589,7 +1614,7 @@ int main() {
              {"pinyin/user.preferences", "FCITX_PREFERENCES 1\nR 0\nC 0\nL 0\nP 0\nEND\n"},
              {"pinyin/user.dict", ""},
              {"pinyin/user.history", ""},
-             {"pinyin/customphrase", "nh,1=模板甲\nnh,1=模板乙\ndianying,1=\u7535\u5f71\nying,1=\u5f71\n"}}) {
+             {"pinyin/customphrase", "nh,1=模板甲\nnh,1=模板乙\ndianying,1=\u7535\u5f71\nying,1=\u5f71\nzhiyao,1=\u53ea\u8981\n"}}) {
         std::ofstream out(fixtureRoot / "test/personalization" / path);
         out << text;
         out.flush();

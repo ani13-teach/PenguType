@@ -57,6 +57,123 @@ std::string replaced(std::string s, const std::string &old,
     s.replace(pos, old.size(), replacement);
     return s;
 }
+void crossInputLearning() {
+    // Same resolved pronunciation, not a guessed prefix or text-only match.
+    Query full{"zhiyao", "\xe5\x88\xb6\xe8\x8d\xaf",
+               std::string("\x01\0\x02\0", 4), "", InputKind::Full, ""};
+    auto mixed = full, abbreviated = full;
+    mixed.input = "zhiy";
+    mixed.kind = InputKind::Mixed;
+    abbreviated.input = "zy";
+    abbreviated.kind = InputKind::Abbreviated;
+    PreferenceStore s;
+    CHECK(s.score(mixed) == 0);
+    const auto id = learn(s, full);
+    CHECK(s.score(mixed) > 7 && s.score(mixed) <= 8.5f);
+    CHECK(s.score(abbreviated) == s.score(mixed));
+    // Representative ranking gap: shared support, not weak frequency, wins.
+    CHECK(-6.0f + s.score(mixed) > -1.0f);
+    const auto boosted = s.score(mixed);
+    PreferenceStore loaded;
+    std::istringstream in(dump(s));
+    CHECK(loaded.load(in));
+    CHECK(loaded.score(mixed) == boosted); // Existing v1 records suffice.
+    CHECK(s.undo(id));
+    CHECK(s.score(full) == 0 && s.score(mixed) == 0);
+
+    for (auto variant : {full, mixed, abbreviated}) {
+        PreferenceStore fromVariant;
+        learn(fromVariant, variant);
+        CHECK(fromVariant.score(full) > 7);
+        CHECK(fromVariant.score(mixed) > 7);
+        CHECK(fromVariant.score(abbreviated) > 7);
+        fromVariant.forget(mixed);
+        CHECK(fromVariant.score(full) == 0);
+        CHECK(fromVariant.score(abbreviated) == 0);
+    }
+    learn(loaded, mixed);
+    CHECK(loaded.score(full) < 10); // Max evidence, not additive across codes.
+    idle(loaded, 120);
+    CHECK(loaded.score(abbreviated) >= 2 && loaded.score(abbreviated) < 3);
+    for (int i = 0; i < 8; ++i) { learn(loaded, full); }
+    CHECK(loaded.score(mixed) <= 9); // Shared correction is capped at 8.
+    loaded.forget(abbreviated);
+    CHECK(loaded.score(full) == 0 && loaded.score(mixed) == 0);
+    std::istringstream forgotten(dump(loaded));
+    CHECK(s.load(forgotten));
+    CHECK(s.score(mixed) == 0);
+
+    PreferenceStore weak;
+    for (int i = 0; i < 100; ++i) {
+        learn(weak, full, Intent::Default);
+        learn(weak, full, Intent::Passive);
+    }
+    CHECK(weak.score(mixed) <= 0.5f);
+    auto corrected = full;
+    corrected.kind = InputKind::Correction;
+    PreferenceStore correction;
+    learn(correction, corrected);
+    CHECK(correction.score(mixed) <= 0.5f);
+    PreferenceStore unknown;
+    auto noReading = full;
+    noReading.encodedPinyin.clear();
+    learn(unknown, noReading);
+    noReading.input = mixed.input;
+    noReading.kind = mixed.kind;
+    CHECK(unknown.score(noReading) <= 0.5f);
+
+    PreferenceStore grouped;
+    auto contextualFull = full, contextualMixed = mixed, otherScheme = full;
+    contextualFull.contextKey = "hash:full";
+    contextualMixed.contextKey = "hash:mixed";
+    otherScheme.scheme = "other";
+    auto otherReading = full;
+    otherReading.encodedPinyin = "another-reading";
+    learn(grouped, contextualFull);
+    learn(grouped, contextualMixed);
+    learn(grouped, otherScheme);
+    learn(grouped, otherReading);
+    learn(grouped, corrected);
+    grouped.setManualPin(full.input, full.text, true);
+    grouped.forget(abbreviated);
+    CHECK(grouped.score(contextualFull) == 0);
+    CHECK(grouped.score(contextualMixed) == 0);
+    CHECK(grouped.score(otherScheme) >= 2);
+    CHECK(grouped.score(otherReading) >= 2);
+    CHECK(grouped.score(corrected) >= 2);
+    CHECK(grouped.isManualPinned(full.input, full.text));
+
+    PreferenceStore replay, control;
+    LearningId removed = 0;
+    for (int i = 0; i < 80; ++i) {
+        auto q = i % 2 ? full : mixed;
+        const auto event = learn(replay, q);
+        if (i == 40) { removed = event; }
+        else { learn(control, q); }
+    }
+    CHECK(replay.undo(removed));
+    CHECK(replay.score(abbreviated) == control.score(abbreviated));
+    CHECK(dump(replay) == dump(control));
+    // Default selections on another spelling cannot refresh shared recency.
+    PreferenceStore defaults, decayOnly;
+    learn(defaults, full);
+    learn(decayOnly, full);
+    for (int i = 0; i < 100; ++i) {
+        learn(defaults, mixed, Intent::Default);
+        idle(decayOnly, 1);
+    }
+    CHECK(defaults.score(abbreviated) <= decayOnly.score(abbreviated) + 0.401f);
+    CHECK(defaults.score(abbreviated) < 3);
+
+    PreferenceStore eviction;
+    learn(eviction, full);
+    for (int i = 0; i < 1024; ++i) {
+        auto q = query("unique" + std::to_string(i), "code" + std::to_string(i));
+        learn(eviction, q);
+        learn(eviction, q);
+    }
+    CHECK(eviction.score(mixed) <= 0.5f); // Evicted source cannot stay indexed.
+}
 void multiValueAndCorrection() {
     PreferenceStore s;
     auto a = query("hello"), b = query("nice"), c = query("other");
@@ -109,18 +226,21 @@ void identityIsolation() {
     std::vector<Query> isolated;
     auto b = a;
     b.input = "nihao";
-    isolated.push_back(b);
+    CHECK(s.score(b) > 7); // Alternate ordinary input shares resolved reading.
     b = a;
     b.scheme = "ziranma";
     isolated.push_back(b);
     b = a;
     b.scheme = "other-shuangpin";
     isolated.push_back(b);
-    for (auto kind : {InputKind::Full, InputKind::Mixed, InputKind::Correction}) {
+    for (auto kind : {InputKind::Full, InputKind::Mixed}) {
         b = a;
         b.kind = kind;
-        isolated.push_back(b);
+        CHECK(s.score(b) > 7);
     }
+    b = a;
+    b.kind = InputKind::Correction;
+    isolated.push_back(b);
     for (const auto &q : isolated) {
         CHECK(s.score(q) > 0 && s.score(q) <= 0.5f);
     }
@@ -138,7 +258,8 @@ void identityIsolation() {
     }
     b = a;
     b.input = "n'h";
-    CHECK(s.score(b) <= 0.5f); // Input boundaries are preserved.
+    CHECK(s.score(b) >= 8 && s.score(b) <= 8.5f);
+    // Input-specific context and pins retain boundaries; resolved words share.
 }
 void reliableContext() {
     PreferenceStore s;
@@ -356,7 +477,8 @@ void boundedCapacity() {
     }
     auto rejected = query("same-lexeme", "extra");
     learn(strong, rejected);
-    CHECK(strong.score(rejected) <= 0.5f);
+    CHECK(strong.score(rejected) <= 8.5f); // Bounded shared, no exact record.
+    CHECK(dump(strong).find("6578747261 ") == std::string::npos);
     auto retained = query("same-lexeme", "key0");
     CHECK(strong.score(retained) >= 4);
     learn(strong, retained);
@@ -536,6 +658,7 @@ void validationAndFiniteScores() {
 }
 } // namespace
 int main() {
+    crossInputLearning();
     multiValueAndCorrection();
     decayAndFeedback();
     identityIsolation();

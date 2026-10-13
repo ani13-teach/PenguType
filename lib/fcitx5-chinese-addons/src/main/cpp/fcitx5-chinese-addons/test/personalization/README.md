@@ -43,8 +43,14 @@ so arm64 validation is compilation only. Warnings are errors on both targets.
   corrections survive later input events; recency decays per submission.
 - Saturating default/passive acceptance cannot promote itself to a strong
   preference, refresh a correction's recency, or confirm context support.
-- Input boundaries, scheme, kind and encoded pronunciation isolate strong
-  preferences; shared lexical frequency contributes at most 0.5.
+- Full/abbreviated/mixed spellings share explicit preferences for the same
+  text, nonempty resolved pronunciation and scheme (at most 8 points, using
+  max rather than summing input records). Correction inputs and entries without
+  pronunciation keep exact-input strength. Shared lexical frequency stays at 0.5.
+- zhiyao -> 制药 -> zhiy/zy, reverse sharing, decay, v1 reload, undo and forgetting
+  from an unlearned spelling; passive/default acceptance never creates strong
+  shared preferences. The standalone ranking check uses a representative score
+  gap; actual decoder/list coverage lives in testpinyin and must run separately.
 - Context supports 1/2 contribute at most 0.25/0.5; at least 3 explicit events
   are required for substantial and lasting context preference. Unknown context
   falls back exactly to the context-free score.
@@ -87,9 +93,11 @@ already includes `personalization.cpp` and requires C++17.
 - `undo` retains at most 64 recent events and recomputes the state as though
   that submission never occurred, including its decay. IDs are not serialized.
   `forget` and successful `load` establish new undo boundaries.
-- `forget` removes one exact input/text/pronunciation/scheme/kind identity in all
-  its contexts and clears its shared text/pronunciation evidence. Other schemes
-  and kinds retain their own strong records. Manual pins remain independent;
+- `forget` removes every ordinary spelling of a text/pronunciation/scheme and
+  its contexts so shared strength cannot resurrect a forgotten word. Correction
+  or pronunciation-less identities are still exact-only. It also clears shared
+  text/pronunciation frequency. Other schemes and correction records retain
+  their own strong records. Manual pins remain independent;
   call `setManualPin(input, text, false)` explicitly if deletion should unpin.
 - Pins are keyed by input/text and persisted; `score` does not apply pin order.
   The integration must enforce manual pin precedence in its final list.
@@ -97,6 +105,9 @@ already includes `personalization.cpp` and requires C++17.
   does not clear dirty: call `markSaved` only after the caller's atomic file
   replacement succeeds. Version 1 uses bounded hex string fields and strictly
   validated decimal integer score units; it does not modify legacy history.
-- `score` performs bounded map lookups. `observe` decays the bounded record and
-  context tables; rare `undo` replays at most 64 batches. Full addon integration,
+- `score` performs bounded map lookups. A nonserialized, at-most-1024-entry
+  pronunciation index is rebuilt after observation, replay, forgetting and load;
+  no candidate query scans all records. Existing version-1 files remain valid.
+  `observe` decays the bounded record and context tables; rare `undo` replays at
+  most 64 batches. Full addon integration,
   latency on physical devices, and IME privacy gating require the shared tester.

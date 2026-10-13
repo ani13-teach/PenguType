@@ -27,6 +27,7 @@ struct Limits {
     static constexpr unsigned weakDefault = 50, weakPassive = 10, weakCap = 500;
     static constexpr unsigned sharedAlternative = 100, sharedDefault = 10;
     static constexpr unsigned sharedPassive = 2, sharedCap = 500;
+    static constexpr unsigned crossInputCap = 8000;
     static constexpr unsigned contextSupport = 3, supportCap = 8;
     static constexpr unsigned contextRecent = 1000, contextCap = 3000;
     static constexpr unsigned contextLowCap = 250, contextLongStep = 500;
@@ -37,6 +38,7 @@ struct Limits {
 using Key = std::tuple<std::string, std::string, std::string, std::string, InputKind>;
 using ContextKey = std::pair<Key, std::string>;
 using LexicalKey = std::pair<std::string, std::string>;
+using PronunciationKey = std::tuple<std::string, std::string, std::string>;
 using Pin = std::pair<std::string, std::string>;
 struct Record {
     unsigned lasting = 0, recent = 0, weak = 0;
@@ -48,6 +50,8 @@ struct State {
     std::map<Key, Record> records;
     std::map<ContextKey, ContextRecord> contexts;
     std::map<LexicalKey, unsigned> lexicon;
+    // Derived from records, never serialized separately or reinforced by reads.
+    std::map<PronunciationKey, unsigned> crossInput;
 };
 
 bool validKind(InputKind kind) {
@@ -74,6 +78,24 @@ Key keyOf(const Query &q) {
 }
 LexicalKey lexicalOf(const Key &key) {
     return {std::get<1>(key), std::get<2>(key)};
+}
+bool sharesPronunciation(const Key &key) {
+    return std::get<4>(key) != InputKind::Correction &&
+           !std::get<2>(key).empty();
+}
+PronunciationKey pronunciationOf(const Key &key) {
+    return {std::get<1>(key), std::get<2>(key), std::get<3>(key)};
+}
+void rebuildCrossInput(State &s) {
+    s.crossInput.clear();
+    for (const auto &entry : s.records) {
+        if (!sharesPronunciation(entry.first) || entry.second.lasting == 0) {
+            continue;
+        }
+        auto &strength = s.crossInput[pronunciationOf(entry.first)];
+        strength = std::max(strength, std::min(Limits::crossInputCap,
+            entry.second.lasting + entry.second.recent));
+    }
 }
 unsigned decay(unsigned value) {
     return value * Limits::decayNumerator / Limits::decayDenominator;
@@ -220,6 +242,7 @@ void applyEvent(State &s, const std::vector<Observation> &batch) {
     for (const auto &entry : lexicalIntents) {
         addShared(s, entry.second.first, entry.second.second);
     }
+    rebuildCrossInput(s);
 }
 
 // Tokens are read with a hard allocation bound. Strings are hex-encoded, so
@@ -268,7 +291,7 @@ bool number(std::istream &in, uint64_t &out, uint64_t max) {
     out = 0;
     for (unsigned char c : value) {
         if (c < '0' || c > '9' || out > max / 10 ||
-            (out == max / 10 && c - '0' > max % 10)) {
+            (out == max / 10 && static_cast<uint64_t>(c - '0') > max % 10)) {
             return false;
         }
         out = out * 10 + c - '0';
@@ -373,11 +396,20 @@ float PreferenceStore::score(const Query &q) const {
         return 0;
     }
     const auto key = keyOf(q);
-    unsigned total = 0;
+    unsigned total = 0, weak = 0;
     auto it = impl_->state.records.find(key);
     if (it != impl_->state.records.end()) {
-        total += it->second.lasting + it->second.recent + it->second.weak;
+        total = it->second.lasting + it->second.recent;
+        weak = it->second.weak;
     }
+    if (sharesPronunciation(key)) {
+        auto cross = impl_->state.crossInput.find(pronunciationOf(key));
+        if (cross != impl_->state.crossInput.end()) {
+            // Use the strongest evidence once, not a sum over input spellings.
+            total = std::max(total, cross->second);
+        }
+    }
+    total += weak;
     auto shared = impl_->state.lexicon.find(lexicalOf(key));
     if (shared != impl_->state.lexicon.end()) {
         total += shared->second;
@@ -432,16 +464,32 @@ void PreferenceStore::forget(const Query &q) {
         return;
     }
     const auto key = keyOf(q);
-    bool changed = impl_->state.records.erase(key) != 0;
+    // Forgetting from a shorthand must also remove the full-input source, or
+    // the next query would immediately inherit the supposedly deleted reward.
+    const auto matches = [&key](const Key &other) {
+        return other == key || (sharesPronunciation(key) &&
+            sharesPronunciation(other) &&
+            pronunciationOf(other) == pronunciationOf(key));
+    };
+    bool changed = false;
+    for (auto it = impl_->state.records.begin(); it != impl_->state.records.end();) {
+        if (matches(it->first)) {
+            it = impl_->state.records.erase(it);
+            changed = true;
+        } else {
+            ++it;
+        }
+    }
     changed = impl_->state.lexicon.erase(lexicalOf(key)) != 0 || changed;
     for (auto it = impl_->state.contexts.begin(); it != impl_->state.contexts.end();) {
-        if (it->first.first == key) {
+        if (matches(it->first.first)) {
             it = impl_->state.contexts.erase(it);
             changed = true;
         } else {
             ++it;
         }
     }
+    rebuildCrossInput(impl_->state);
     // Even a no-op forget is a boundary: replay must not resurrect this key.
     impl_->checkpoint();
     impl_->dirty = impl_->dirty || changed;
@@ -581,6 +629,7 @@ bool PreferenceStore::load(std::istream &in) {
             }
             in.get();
         }
+        rebuildCrossInput(fresh->state);
         fresh->checkpoint();
         fresh->nextId = impl_->nextId;
         impl_ = std::move(fresh);
