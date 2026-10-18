@@ -87,7 +87,7 @@ BUILD_ABI=arm64-v8a ./gradlew.bat :app:assembleDebug --no-daemon --console=plain
 
 ## 版本、签名与交付
 
-- 默认发布正式版（Release）安装包，不发布 Debug 安装包；只有用户明确要求时才发布 Debug 安装包。Debug 构建可用于内部开发验证，不作为默认交付物。
+- 默认发布正式版（Release）安装包，默认不发布 Debug 安装包；只有用户明确要求时才发布 Debug 安装包。Debug 构建可用于内部开发验证，不作为默认交付物。
 - 每批新的源码改动，按 `AGENTS.md` 在 `Versions.kt` 中统一递增 `baseVersionName` 和 `baseVersionCode`，一次任务升版一次。默认补丁号递增，已获默认授权；用户指定版本名时遵从，但安装版本码仍须递增。
 - 仅文档修改或无源码变更的重复打包不升版。先核对工作树中是否已有本任务的版本变更，不重复递增，也不回退已有版本。
 - 正式 APK 沿用最近实际交付正式版的签名，不生成或替换密钥。签名身份入口见 `AGENTS.md`，发布前与实际交付 APK 核对。
