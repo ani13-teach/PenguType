@@ -8,9 +8,10 @@ import androidx.core.content.edit
 import kotlinx.serialization.json.Json
 import org.fcitx.fcitx5.android.FcitxApplication
 import org.fcitx.fcitx5.android.data.RecentlyUsed
+import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import timber.log.Timber
 
-/** Persists pin/hidden membership and lifetime statistics separately from the visible ranking. */
+/** Persists actual selections and decayed scores independently of the visible ranking. */
 class SymbolUsageHistory {
 
     private val sharedPreferences = runCatching {
@@ -22,28 +23,42 @@ class SymbolUsageHistory {
 
     private var state = load()
 
-    val pinnedItems: List<String>
-        get() = state.pinned
-
-    fun automaticItems(limit: Int = SymbolCommonState.AutomaticLimit): List<String> =
-        state.automaticItems(limit)
-
-    fun isPinned(text: String): Boolean = text in state.pinned
+    fun automaticItems(): List<String> {
+        syncHalfLife()
+        return state.automaticItems()
+    }
 
     fun isHidden(text: String): Boolean = text in state.hidden
 
-    fun insert(text: String) = update(state.recordUse(text))
+    fun insert(text: String) {
+        syncHalfLife()
+        update(state.recordUse(text))
+    }
 
-    fun pin(text: String) = update(state.pin(text))
+    fun hide(text: String) {
+        syncHalfLife()
+        update(state.hide(text))
+    }
 
-    fun unpin(text: String) = update(state.unpin(text))
+    fun restore(text: String) {
+        syncHalfLife()
+        update(state.restore(text))
+    }
 
-    fun hide(text: String) = update(state.hide(text))
+    fun setHalfLife(days: Int) {
+        if (sharedPreferences != null) state = load()
+        update(state.withHalfLife(days))
+    }
 
-    fun restore(text: String) = update(state.restore(text))
+    private fun syncHalfLife() {
+        // Settings may have settled scores using another History instance.
+        if (sharedPreferences != null) state = load()
+        val days = AppPrefs.getInstance().keyboard.symbolHalfLifeDays.getValue()
+        update(state.withHalfLife(days))
+    }
 
     private fun load(): SymbolCommonState {
-        val defaults = SymbolCommonState(pinned = PickerData.CommonSymbols)
+        val defaults = SymbolCommonState()
         val preferences = sharedPreferences ?: return defaults
         val saved = preferences.getString(PreferenceKey, null)
         if (saved != null) {
@@ -51,14 +66,20 @@ class SymbolUsageHistory {
                 .onFailure { Timber.w(it, "Failed to read common symbol state") }
                 .getOrDefault(defaults)
         }
-        // Do not seed artificial clicks. Retain statistics available from older versions.
+        val grouped = preferences.getString(GroupedPreferenceKey, null)
+        if (grouped != null) {
+            return runCatching { SymbolCommonState.fromGroupedJson(grouped) }
+                .onFailure { Timber.w(it, "Failed to migrate grouped symbol state") }
+                .getOrDefault(defaults).also { save(it) }
+        }
+        // No defaults or artificial clicks. Retain real selections from older versions.
         val history = sequenceOf(LegacyHistoryKey, LegacySymbolKey).mapNotNull { key ->
             val raw = preferences.getString(key, null) ?: return@mapNotNull null
             runCatching { Json.decodeFromString<List<String>>(raw) }
                 .onFailure { Timber.w(it, "Failed to migrate symbol history") }
                 .getOrNull()
         }.firstOrNull().orEmpty()
-        return SymbolCommonState.fromLegacy(history, PickerData.CommonSymbols).also { save(it) }
+        return SymbolCommonState.fromLegacy(history).also { save(it) }
     }
 
     private fun update(newState: SymbolCommonState) {
@@ -78,7 +99,8 @@ class SymbolUsageHistory {
     }
 
     private companion object {
-        const val PreferenceKey = "symbol_common_state_v3"
+        const val PreferenceKey = "symbol_common_state_v4"
+        const val GroupedPreferenceKey = "symbol_common_state_v3"
         const val LegacyHistoryKey = "symbol_usage_history_v2"
         const val LegacySymbolKey = "Symbol"
     }

@@ -10,6 +10,8 @@ import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
+import androidx.preference.Preference
+import androidx.preference.PreferenceScreen
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.InputFeedbacks.InputFeedbackMode
 import org.fcitx.fcitx5.android.input.candidates.expanded.ExpandedCandidateStyle
@@ -21,6 +23,7 @@ import org.fcitx.fcitx5.android.input.keyboard.LangSwitchBehavior
 import org.fcitx.fcitx5.android.input.keyboard.SpaceLongPressBehavior
 import org.fcitx.fcitx5.android.input.keyboard.SwipeSymbolDirection
 import org.fcitx.fcitx5.android.input.picker.PickerWindow
+import org.fcitx.fcitx5.android.input.picker.SymbolUsageHistory
 import org.fcitx.fcitx5.android.input.popup.EmojiModifier
 import org.fcitx.fcitx5.android.utils.DeviceUtil
 import org.fcitx.fcitx5.android.utils.appContext
@@ -161,6 +164,24 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             "swipe_symbol_behavior",
             SwipeSymbolDirection.Down
         )
+        val symbolHalfLifeDays = int(
+            R.string.symbol_picker_half_life_days,
+            "symbol_half_life_days",
+            30,
+            1,
+            180,
+            appContext.getString(R.string.symbol_picker_days),
+            1
+        )
+        override fun createUi(screen: PreferenceScreen) {
+            super.createUi(screen)
+            screen.findPreference<Preference>(symbolHalfLifeDays.key)?.setOnPreferenceChangeListener { _, value ->
+                // Settle scores at confirmation time, even if the symbol panel is not open.
+                SymbolUsageHistory().setHalfLife(value as Int)
+                true
+            }
+        }
+
         val longPressDelay = int(
             R.string.keyboard_long_press_delay,
             "keyboard_long_press_delay",

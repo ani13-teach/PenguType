@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="symbol_picker_pinned">置顶</string>
-    <string name="symbol_picker_automatic">自动常用</string>
-    <string name="symbol_picker_automatic_empty">使用其他分类的符号后会显示在这里</string>
+    <string name="symbol_picker_half_life_days">常用符号半衰期（天）</string>
+    <string name="symbol_picker_days">天</string>
     <string name="symbol_picker_hide">从常用隐藏</string>
-    <string name="symbol_picker_restore_automatic">恢复自动常用</string>
+    <string name="symbol_picker_restore_automatic">恢复到常用</string>
 </resources>

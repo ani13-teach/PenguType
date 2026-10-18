@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="symbol_picker_pinned">Pinned</string>
-    <string name="symbol_picker_automatic">Automatically frequent</string>
-    <string name="symbol_picker_automatic_empty">Symbols used in other categories will appear here</string>
+    <string name="symbol_picker_half_life_days">Common symbols half-life (days)</string>
+    <string name="symbol_picker_days">days</string>
     <string name="symbol_picker_hide">Hide from common symbols</string>
-    <string name="symbol_picker_restore_automatic">Restore to automatically frequent symbols</string>
+    <string name="symbol_picker_restore_automatic">Restore to common symbols</string>
 </resources>

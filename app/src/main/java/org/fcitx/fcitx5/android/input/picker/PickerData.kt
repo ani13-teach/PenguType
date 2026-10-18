@@ -92,17 +92,6 @@ object PickerData {
         )
     )
 
-    /**
-     * Default pins for the Common category on first use. Users can unpin or hide them;
-     * subsequent usage only changes the independent automatic section.
-     */
-    val CommonSymbols: List<String> = listOf(
-        "，", "。", "？", "！", ":", "、", "……", "—",
-        "@", "#", "/", "\\", "+", "-", "−", "×", "÷",
-        "=", "≠", "≈", "~", "*", "Σ", "Θ", "《", "》",
-        "?", "!", ".", ","
-    )
-
     private val ChineseSymbols = arrayOf(
         "，", "。", "；", "：", "？", "！", "、", "……", "—", "·",
         "“", "”", "‘", "’", "《", "》", "〈", "〉", "【", "】",

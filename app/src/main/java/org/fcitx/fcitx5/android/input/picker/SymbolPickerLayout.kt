@@ -42,13 +42,7 @@ class SymbolPickerLayout(context: Context, theme: Theme) : LinearLayout(context)
         addView(tabsUi.root)
     }
     val grid = RecyclerView(context).apply {
-        val recyclerView = this
-        layoutManager = GridLayoutManager(context, ColumnCount).apply {
-            spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
-                override fun getSpanSize(position: Int): Int =
-                    (recyclerView.adapter as? SymbolPickerAdapter)?.getSpanSize(position) ?: 1
-            }
-        }
+        layoutManager = GridLayoutManager(context, ColumnCount)
         itemAnimator = null
         overScrollMode = View.OVER_SCROLL_NEVER
         isHorizontalScrollBarEnabled = false
