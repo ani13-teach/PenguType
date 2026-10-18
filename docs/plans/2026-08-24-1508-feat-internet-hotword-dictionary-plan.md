@@ -10,6 +10,8 @@ execution: code
 
 # Internet Hotword Dictionary - Plan
 
+> 文档性质：2026-08-24 的设计计划，保留当时范围与验收目标，不是当前完成清单。后续拼音个性化已涉及 native 排序，不能把本计划“不修改候选算法”的范围当成整个 fork 的现状。当前说明见 [架构地图](../architecture.md) 和 [开发指南](../development.md)；计划提及的验证脚本/设备必须确认实际存在，不能据此填写通过结果。
+
 ## Goal Capsule
 
 - **Objective:** 小企鹅输入法离线提供已确认的网络流行词候选，并在应用升级后保留用户对自定义短语的增删改。

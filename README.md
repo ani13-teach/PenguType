@@ -1,8 +1,41 @@
-# fcitx5-android
+# Fcitx5 Android：多供应商语音识别与本地个性化 fork
 
-[Fcitx5](https://github.com/fcitx/fcitx5) input method framework and engines ported to Android.
+这是基于 [Fcitx5 for Android（小企鹅输入法）](https://github.com/fcitx5-android/fcitx5-android) 的本地维护分支，不是上游官方发布仓库。保留 Fcitx5 输入法、主题、剪贴板和插件架构，在此基础上增加语音识别、离线热词和拼音个性化学习。
 
-## Download
+## 从哪里开始
+
+| 你想做什么 | 文档 |
+|---|---|
+| 安装、配置语音、了解隐私与常见问题 | [使用与隐私说明](docs/usage-and-privacy.md) |
+| 配环境、编译、测试、签名和交付 | [开发与发布指南](docs/development.md) |
+| 找源码、理解数据流和维护边界 | [架构与维护地图](docs/architecture.md) |
+| 修改本项目时的约定 | [AGENTS.md](AGENTS.md) |
+
+## 本分支功能
+
+- **三种语音识别**：小米 MiMo、腾讯混元 HTTP、腾讯云实时 WebSocket。需自行配置对应供应商凭据、网络和可用额度；不是免费的离线识别。
+- **录音操作**：长按空格或工具栏语音按钮启动；录音中再次触摸输入法区域结束。HTTP 停录后识别；实时模式可预览草稿并提交稳定句。
+- **离线热词**：光模块行业词与网络热词随 APK 提供，通过拼音自定义短语合并；保留用户增删改。这些词库不是 ASR 请求的热词参数。
+- **本地拼音个性化**：显式改选影响后续候选，有限上下文辅助，偏好单独保存；密码/敏感字段受拼音学习保护，不等于 ASR 自动禁用。
+- **符号常用区**：按真实点击与时间衰减排序，支持隐藏/恢复，可调整衰减周期。
+
+## 项目身份与边界
+
+- 唯一开发源码：`C:/Users/jch/fcitx/project`（本目录）；`../deliveries` 放交付物，`../history` 与 `../evidence` 是历史/验证材料，不是开发副本。
+- Android 最低 API 23（Android 6.0），compile/target API 36。ABI 配置支持 armeabi-v7a、arm64-v8a、x86、x86_64；本机常用 arm64，其他 ABI 需各自验证。
+- 正式包名：`org.fcitx.fcitx5.android`；Debug：`org.fcitx.fcitx5.android.debug`。两者不能互相覆盖安装。
+- 当前工作树基础版本：`0.0.8`，`baseVersionCode=19`，arm64 安装版本码 `192`。以后以 [Versions.kt](build-logic/convention/src/main/kotlin/Versions.kt) 为准，不以旧文档或文件名判断版本。
+- 本地正式版签名与上游签名不同；能否覆盖安装必须核对**包名和证书指纹**。不同签名卸载重装会丢失应用数据，应先备份。
+
+## 设计记录与维护约定
+
+现有 [拼音个性化计划](docs/pinyin-personalization-plan.md) 和 [网络热词计划](docs/plans/2026-08-24-1508-feat-internet-hotword-dictionary-plan.md) 是设计记录，不是完成清单。工作区根 README 的旧版本数字、旧维护材料里的签名身份或 Git 哈希版本规则，不能覆盖当前源码和 [AGENTS.md](AGENTS.md)。
+
+仓库许可证见 [LICENSE](LICENSE)（LGPL 2.1）；原生组件、插件及第三方依赖还应分别遵守各自许可证和文件头声明。下方保留上游资料以便参考。
+
+## 上游下载（不是本 fork 的安装包）
+
+以下下载链接和签名说明属于上游；从这些渠道安装，不会获得本分支的全部新增功能，也不能假定能覆盖本地正式包。
 
 [<img src="https://github.com/rubenpgrady/get-it-on-github/raw/refs/heads/main/get-it-on-github.png" alt="Git it on GitHub" width="207" height="80">](https://github.com/fcitx5-android/fcitx5-android/releases/latest)
 [<img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png" alt="Get it on F-Droid" width="207" height="80">](https://f-droid.org/packages/org.fcitx.fcitx5.android)
@@ -28,7 +61,7 @@ You can also download the **latest CI build** on our Jeninks server: [![build st
 
 In case you want Fcitx5 on other platforms: [macOS](https://github.com/fcitx-contrib/fcitx5-macos), [iOS](https://github.com/fcitx-contrib/fcitx5-ios), [HarmonyOS](https://github.com/fcitx-contrib/fcitx5-harmony), [ChromeOS](https://github.com/fcitx-contrib/fcitx5-chrome), [Windows](https://github.com/fcitx-contrib/fcitx5-windows); or [try Fcitx5 in the browser](https://fcitx-contrib.github.io/online/index.html)
 
-## Project status
+## 上游项目功能参考（Project status）
 
 ### Supported Languages
 
@@ -71,7 +104,7 @@ In case you want Fcitx5 on other platforms: [macOS](https://github.com/fcitx-con
 |:-:|:-:|
 |<img src="https://user-images.githubusercontent.com/13914967/202181845-6a5f6bb2-a877-468c-851a-fd7e66e64ed4.png" width="360px">|<img src="https://user-images.githubusercontent.com/13914967/202181861-dd253439-1d5e-4f5f-9535-934f28796a6b.png" width="360px">|
 
-## Get involved
+## 上游社区（Get involved）
 
 Trello kanban: https://trello.com/b/gftk6ZdV/kanban
 
@@ -81,7 +114,7 @@ Discuss on Telegram: [@fcitx5_android_group](https://t.me/fcitx5_android_group) 
 
 ## 本地版本管理与默认授权
 
-- 当前版本名为 `0.0.1`，统一在 `build-logic/convention/src/main/kotlin/Versions.kt` 中维护 `baseVersionName` 和 `baseVersionCode`；默认 APK 版本名取该值，不再使用 Git 提交号。
+- 本次核对工作树版本名为 `0.0.8`，统一在 `build-logic/convention/src/main/kotlin/Versions.kt` 中维护 `baseVersionName` 和 `baseVersionCode`；默认 APK 版本名取该值，不再使用 Git 提交号。
 - 每批新的源码改动都必须自行更新版本号，默认递增补丁号（例如 `0.0.1` → `0.0.2`），并同步递增 `baseVersionCode`，保证同一 ABI 的安装版本码持续增加。一次任务涉及多个源码文件时统一升版一次；仅文档修改或无源码变更的重复打包不要求升版。
 - 用户已默认授权每次版本号更新，无需再次征求授权；若用户当次明确指定版本名，以该要求为准，但安装版本码仍须递增。
 - 正式打包沿用最近交付正式版的既有签名，不生成或替换签名密钥，不将签名凭据写入源码或日志。当前签名标识见 `../release-signing/arm64-release-20261007-093350/SIGNING-IDENTITY.txt`。
@@ -124,6 +157,8 @@ export PATH="/c/Users/jch/fcitx/tools/gettext/bin:$PATH"
 The arm64-v8a debug build and APK signature verification succeeded on 2026-10-03. Packaging is not a substitute for testing realtime ASR and microphone echo suppression on a phone. See the [workspace README](../README.md) for local environment details.
 
 ### How to set up development environment
+
+以下克隆命令是**上游参考**，不会包含本 fork 的改动。维护本项目应使用当前 `project` 仓库或其完整备份；换机方法、子模块风险和本地构建流程见 [开发与发布指南](docs/development.md)。
 
 <details>
 <summary>Prerequisites for Windows</summary>
