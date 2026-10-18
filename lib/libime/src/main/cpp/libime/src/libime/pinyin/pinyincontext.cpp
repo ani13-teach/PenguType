@@ -301,14 +301,30 @@ public:
                 features.push_back(feature(candidates[i], i));
             }
         }
-        if (!scoreProvider_) {
+        FCITX_Q();
+        // A complete single syllable wins over an implicit internal split (lin
+        // versus li+n). Internal separators, multi-syllable input and shuangpin
+        // keep their existing ranking policy. A leading separator may remain
+        // after selecting a prefix; it does not split the remaining syllable.
+        const auto raw = normalizedInput(q->selectedLength(), completeTo);
+        const auto first = raw.find_first_not_of('\'');
+        const bool preferSingleSyllable =
+            !sp_ && first != std::string::npos &&
+            segmentKind(std::string_view(raw).substr(first), false) ==
+                PinyinInputKind::Full;
+        if (!scoreProvider_ && !preferSingleSyllable) {
             return;
         }
+        auto isSingleSyllable = [&](size_t index) {
+            const auto &f = features[index];
+            return preferSingleSyllable && f.to == completeTo &&
+                   f.kind == PinyinInputKind::Full && f.encodedPinyin.size() == 2;
+        };
         std::vector<std::pair<size_t, double>> order;
         order.reserve(candidates.size());
         std::unordered_set<size_t> boostedRanges;
         for (size_t i = 0; i < candidates.size(); ++i) {
-            auto bonus = scoreProvider_(features[i]);
+            auto bonus = scoreProvider_ ? scoreProvider_(features[i]) : 0.0F;
             if (!std::isfinite(bonus)) {
                 bonus = 0;
             }
@@ -330,7 +346,10 @@ public:
             if (aTo != bTo) {
                 return aTo > bTo;
             }
-            // A zero provider (including sensitive fields) preserves decoder
+            if (isSingleSyllable(a.first) != isSingleSyllable(b.first)) {
+                return isSingleSyllable(a.first);
+            }
+            // Within the same spelling tier, a zero provider preserves decoder
             // order. Nonzero bonuses compare only normalized path scores.
             return boostedRanges.contains(aTo) && a.second > b.second;
         });

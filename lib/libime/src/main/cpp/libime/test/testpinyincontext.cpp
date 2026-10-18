@@ -316,6 +316,146 @@ void testRankingBaseScore() {
     close(c.candidateFeatureToCursor(0).baseScore, -5.125F);
 }
 
+void testCompleteSingleSyllableRanking() {
+    PinyinIME ime(std::make_unique<PinyinDictionary>(),
+                  std::make_unique<RankingLanguageModel>());
+    for (const auto &[pinyin, word, cost] :
+         std::vector<std::tuple<std::string, std::string, float>>{
+             {"lin", "林", -2.0F}, {"lin", "临", -3.0F}, {"lin", "邻", -4.0F},
+             {"li'ning", "李宁", 0.0F}, {"li'na", "李娜", -0.1F},
+             {"li'nan", "李楠", -0.2F}, {"li'nian", "理念", -0.3F},
+             {"ni", "你", 0.0F}, {"ma", "吗", 0.0F},
+             {"xian", "先", -2.0F}, {"xi'an", "西安", 0.0F}}) {
+        ime.dict()->addWord(PinyinDictionary::SystemDict, pinyin, word, cost);
+    }
+    ime.setWordCandidateLimit(0);
+    ime.setFuzzyFlags({PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort});
+    PinyinContext c(&ime);
+    auto checkLin = [&] {
+        const auto current = features(c);
+        bool seenSplit = false;
+        size_t fullCount = 0;
+        for (const auto &f : current) {
+            if (f.to != c.cursor()) {
+                continue;
+            }
+            const bool full = f.kind == PinyinInputKind::Full &&
+                              f.encodedPinyin == encoded("lin");
+            if (full) {
+                FCITX_ASSERT(!seenSplit);
+                ++fullCount;
+            } else {
+                seenSplit = true;
+            }
+        }
+        FCITX_ASSERT(fullCount == 3 && seenSplit);
+        for (const auto &word : {"李宁", "李娜", "李楠", "理念"}) {
+            const auto index = candidateIndex(c, word);
+            FCITX_ASSERT(index >= fullCount);
+            FCITX_ASSERT(c.candidateFeatureToCursor(index).kind == PinyinInputKind::Mixed);
+        }
+        checkCandidateSet(c);
+        checkCandidatesToCursorSet(c);
+    };
+    c.type("lin");
+    checkLin();
+    FCITX_ASSERT(c.sentence() == "林" && c.preedit() == "lin");
+    FCITX_ASSERT(c.candidateFeatureToCursor(0).originalOrder != 0);
+    c.setCandidateScoreProvider([](const auto &) { return 0.0F; });
+    checkLin();
+    FCITX_ASSERT(c.sentence() == "林" && c.preedit() == "lin");
+    c.setCandidateScoreProvider([](const auto &f) {
+        return f.kind == PinyinInputKind::Mixed ? 16.0F : 0.0F;
+    });
+    checkLin();
+    FCITX_ASSERT(c.sentence() == "林" && c.preedit() == "lin");
+    c.setCandidateScoreProvider([](const auto &f) {
+        return f.text == "临" ? 16.0F : 0.0F;
+    });
+    checkLin();
+    FCITX_ASSERT(c.sentence() == "临" && c.preedit() == "lin");
+    c.clear();
+    c.setCandidateScoreProvider({});
+
+    // Explicit splitting and ordinary abbreviations remain selectable.
+    c.type("li'n");
+    FCITX_ASSERT(c.sentence() == "李宁" && c.preedit() == "li ' n");
+    c.clear();
+    c.type("ln");
+    FCITX_ASSERT(c.sentence() == "李宁");
+    FCITX_ASSERT(c.candidateFeatureToCursor(0).kind == PinyinInputKind::Abbreviated);
+    c.clear();
+    c.type("xian");
+    FCITX_ASSERT(c.sentence() == "先" && c.preedit() == "xian");
+    candidateIndex(c, "西安", "xi'an");
+    c.clear();
+    c.type("xi'an");
+    FCITX_ASSERT(c.sentence() == "西安");
+    c.clear();
+
+    // Cursor-prefix ranking and the remaining input after selection use the
+    // same rule, without promoting a shorter prefix over a complete sentence.
+    c.type("linma");
+    FCITX_ASSERT(c.candidateFeatureToCursor(0).to == c.size());
+    c.setCursor(3);
+    checkLin();
+    FCITX_ASSERT(c.candidatesToCursor().front().toString() == "林");
+    c.clear();
+    c.type("ni'lin");
+    c.selectCandidatesToCursor(candidateIndex(c, "你", "ni"));
+    FCITX_ASSERT(c.selectedLength() == 2 && !c.selected());
+    checkLin();
+    FCITX_ASSERT(c.sentence() == "你林" && c.preedit() == "你' lin");
+    c.selectCandidatesToCursor(0);
+    FCITX_ASSERT(c.selected() && c.selectedSentence() == "你林");
+    c.clear();
+    ime.setWordCandidateLimit(1);
+    c.type("lin");
+    for (const auto &word : {"林", "临", "邻"}) {
+        FCITX_ASSERT(candidateIndex(c, word, "lin") < 3);
+    }
+    FCITX_ASSERT(c.sentence() == "林" && c.preedit() == "lin");
+    c.clear();
+    ime.setWordCandidateLimit(0);
+    ime.setFuzzyFlags(PinyinFuzzyFlag::None);
+    c.type("lin");
+    FCITX_ASSERT(c.sentence() == "林" && c.preedit() == "lin");
+    c.clear();
+    ime.setShuangpinProfile(std::make_shared<ShuangpinProfile>(
+        ShuangpinBuiltinProfile::Xiaohe));
+    c.setUseShuangpin(true);
+    c.type("lin");
+    FCITX_ASSERT(c.sentence() == "李宁" && c.preedit() == "li n");
+
+    // Also exercise the shipped dictionary and language model, with the
+    // default finite candidate limit rather than only synthetic word scores.
+    PinyinIME realIme(std::make_unique<PinyinDictionary>(),
+                      std::make_unique<UserLanguageModel>(LIBIME_BINARY_DIR "/data/sc.lm"));
+    realIme.dict()->load(PinyinDictionary::SystemDict, LIBIME_BINARY_DIR "/data/sc.dict",
+                         PinyinDictFormat::Binary);
+    realIme.setFuzzyFlags({PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort});
+    PinyinContext real(&realIme);
+    real.setCandidateScoreProvider([](const auto &f) {
+        return f.kind == PinyinInputKind::Mixed ? 16.0F : 0.0F;
+    });
+    real.type("lin");
+    bool seenSplit = false;
+    for (const auto &f : features(real)) {
+        if (f.to != real.size()) {
+            continue;
+        }
+        const bool full = f.kind == PinyinInputKind::Full &&
+                          f.encodedPinyin == encoded("lin");
+        FCITX_ASSERT(!full || !seenSplit);
+        seenSplit = seenSplit || !full;
+    }
+    FCITX_ASSERT(real.candidateFeatureToCursor(0).encodedPinyin == encoded("lin"));
+    FCITX_ASSERT(real.preedit() == "lin");
+    for (const auto &word : {"林", "临", "邻"}) {
+        candidateIndex(real, word, "lin");
+    }
+}
+
 void testPersonalization() {
     PinyinIME ime(std::make_unique<PinyinDictionary>(),
                   std::make_unique<UserLanguageModel>(LIBIME_BINARY_DIR "/data/sc.lm"));
@@ -1226,6 +1366,7 @@ int main() {
     }
 
     testRankingBaseScore();
+    testCompleteSingleSyllableRanking();
     testPersonalization();
     testDianyingComposition();
     testExplicitComposition();
