@@ -98,6 +98,7 @@ struct SelectionLearning {
     PinyinCandidateFeature shownDefault;
     PinyinSelectionIntent intent = PinyinSelectionIntent::Passive;
     std::vector<PinyinLearningSpan> spans;
+    PinyinSelectionSource source = PinyinSelectionSource::Automatic;
 };
 
 struct CandidateDedupByPinyin {
@@ -320,6 +321,9 @@ public:
             return preferSingleSyllable && f.to == completeTo &&
                    f.kind == PinyinInputKind::Full && f.encodedPinyin.size() == 2;
         };
+        for (size_t i = 0; i < features.size(); ++i) {
+            features[i].spellingTier = preferSingleSyllable && !isSingleSyllable(i) ? 1 : 0;
+        }
         std::vector<std::pair<size_t, double>> order;
         order.reserve(candidates.size());
         std::unordered_set<size_t> boostedRanges;
@@ -444,8 +448,9 @@ public:
 
     SelectionLearning selectionEvidence(PinyinCandidateFeature chosen,
                                        PinyinSelectionIntent intent,
-                                       const PinyinCandidateFeature &shownDefault) const {
-        SelectionLearning result{std::move(chosen), shownDefault, intent, {}};
+                                       const PinyinCandidateFeature &shownDefault,
+                                       PinyinSelectionSource source = PinyinSelectionSource::Automatic) const {
+        SelectionLearning result{std::move(chosen), shownDefault, intent, {}, source};
         if (intent != PinyinSelectionIntent::ExplicitAlternative) {
             result.spans.push_back({result.chosen, intent});
             return result;
@@ -988,12 +993,12 @@ PinyinCandidateFeature PinyinContext::candidateFeatureToCursor(size_t idx) const
 
 void PinyinContext::selectCandidatesToCursor(
     size_t idx, PinyinSelectionIntent intent,
-    const PinyinCandidateFeature &shownDefault) {
+    const PinyinCandidateFeature &shownDefault, PinyinSelectionSource source) {
     FCITX_D();
     const auto &candidates = this->candidatesToCursor();
     assert(idx < candidates.size());
     auto learning = d->selectionEvidence(
-        candidateFeatureToCursor(idx), intent, shownDefault);
+        candidateFeatureToCursor(idx), intent, shownDefault, source);
     d->select(candidates[idx], std::move(learning));
 }
 
@@ -1006,7 +1011,8 @@ void PinyinContext::selectCustom(size_t inputLength, std::string_view segment,
 void PinyinContext::selectCustom(size_t inputLength, std::string_view segment,
                                std::string_view encodedPinyin,
                                PinyinSelectionIntent intent,
-                               const PinyinCandidateFeature &shownDefault) {
+                               const PinyinCandidateFeature &shownDefault,
+                               PinyinSelectionSource source) {
     FCITX_D();
     if (inputLength == 0 || inputLength > size() - selectedLength()) {
         throw std::out_of_range("Invalid input length");
@@ -1031,15 +1037,105 @@ void PinyinContext::selectCustom(size_t inputLength, std::string_view segment,
             candidate.text == chosen.text &&
             candidate.encodedPinyin == chosen.encodedPinyin &&
             !chosen.encodedPinyin.empty()) {
-            auto learning = d->selectionEvidence(candidate, intent, shownDefault);
+            auto learning = d->selectionEvidence(candidate, intent, shownDefault, source);
             d->selectCustom(inputLength, segment, encodedPinyin, std::move(learning));
             return;
         }
     }
     SelectionLearning learning{chosen, shownDefault, intent,
         {{chosen, intent == PinyinSelectionIntent::ExplicitDefault
-                      ? intent : PinyinSelectionIntent::Passive}}};
+                      ? intent : PinyinSelectionIntent::Passive}}, source};
     d->selectCustom(inputLength, segment, encodedPinyin, std::move(learning));
+}
+
+std::vector<PinyinSelectionSnapshot> PinyinContext::selectionSnapshots() const {
+    FCITX_D();
+    std::vector<PinyinSelectionSnapshot> result;
+    result.reserve(d->selectionLearning_.size());
+    for (const auto &selection : d->selectionLearning_) {
+        result.push_back({selection.chosen, selection.shownDefault, selection.intent,
+                          selection.source});
+    }
+    return result;
+}
+
+std::optional<PinyinCandidateFeature> PinyinContext::completedComposition() const {
+    FCITX_D();
+    if (!selected() || d->selectionLearning_.size() < 2 ||
+        d->selectionLearning_.size() != d->selected_.size()) {
+        return std::nullopt;
+    }
+    PinyinCandidateFeature whole;
+    bool direct = false;
+    for (const auto &selection : d->selectionLearning_) {
+        const auto &chosen = selection.chosen;
+        if (selection.source == PinyinSelectionSource::Automatic ||
+            chosen.from != whole.to || chosen.to <= chosen.from ||
+            chosen.to > size() || chosen.kind == PinyinInputKind::Correction ||
+            chosen.input != d->normalizedInput(chosen.from, chosen.to) ||
+            chosen.parts.empty()) {
+            return std::nullopt;
+        }
+        // Parts only prove the reading of this real selection; their number
+        // must never be interpreted as a count of active selections.
+        size_t end = chosen.from;
+        std::string text, pinyin, input;
+        for (const auto &part : chosen.parts) {
+            if (part.from != end || part.to <= part.from || part.to > chosen.to ||
+                part.kind == PinyinInputKind::Correction ||
+                part.encodedPinyin.size() != 2 || part.text.empty() ||
+                !fcitx::utf8::validate(part.text) ||
+                fcitx::utf8::length(part.text) != 1 ||
+                part.input != d->normalizedInput(part.from, part.to) ||
+                !PinyinEncoder::isValidInitial(part.encodedPinyin[0]) ||
+                !PinyinEncoder::isValidFinal(part.encodedPinyin[1]) ||
+                !PinyinEncoder::isValidInitialFinal(
+                    static_cast<PinyinInitial>(part.encodedPinyin[0]),
+                    static_cast<PinyinFinal>(part.encodedPinyin[1]))) {
+                return std::nullopt;
+            }
+            const auto ch = fcitx::utf8::getChar(part.text);
+            const bool han =
+                ch == 0x3007 || (ch >= 0x3400 && ch <= 0x4dbf) ||
+                (ch >= 0x4e00 && ch <= 0x9fff) ||
+                (ch >= 0xf900 && ch <= 0xfaff) ||
+                (ch >= 0x20000 && ch <= 0x2a6df) ||
+                (ch >= 0x2a700 && ch <= 0x2b73f) ||
+                (ch >= 0x2b740 && ch <= 0x2b81f) ||
+                (ch >= 0x2b820 && ch <= 0x2ceaf) ||
+                (ch >= 0x2ceb0 && ch <= 0x2ebef) ||
+                (ch >= 0x2ebf0 && ch <= 0x2ee5f) ||
+                (ch >= 0x2f800 && ch <= 0x2fa1f) ||
+                (ch >= 0x30000 && ch <= 0x3134f) ||
+                (ch >= 0x31350 && ch <= 0x323af);
+            if (!han) {
+                return std::nullopt;
+            }
+            end = part.to;
+            input += part.input;
+            text += part.text;
+            pinyin += part.encodedPinyin;
+        }
+        if (end != chosen.to || input != chosen.input || text != chosen.text ||
+            pinyin != chosen.encodedPinyin) {
+            return std::nullopt;
+        }
+        direct = direct || selection.source == PinyinSelectionSource::DirectSelection;
+        whole.kind = whole.to == 0 ? chosen.kind
+                                  : d->combineKind(whole.kind, chosen.kind);
+        whole.to = chosen.to;
+        whole.input += chosen.input;
+        whole.text += chosen.text;
+        whole.encodedPinyin += chosen.encodedPinyin;
+        if (whole.encodedPinyin.size() > 32) {
+            return std::nullopt;
+        }
+    }
+    if (!direct || whole.to != size() || whole.input != d->normalizedInput(0, size()) ||
+        whole.text != selectedSentence() || whole.encodedPinyin.size() < 4) {
+        return std::nullopt;
+    }
+    return whole;
 }
 
 std::vector<PinyinLearningSpan> PinyinContext::learningSpans() const {

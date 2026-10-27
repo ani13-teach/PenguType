@@ -110,6 +110,7 @@ PinyinPredictCandidateWord::PinyinPredictCandidateWord(PinyinEngine *engine,
     : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)) {}
 
 void PinyinPredictCandidateWord::select(InputContext *inputContext) const {
+    engine_->learnPrediction(inputContext, word_);
     inputContext->commitString(word_);
     auto *state = inputContext->propertyFor(&engine_->factory());
     if (!state->predictWords_) {
@@ -132,6 +133,7 @@ PinyinPredictDictCandidateWord::PinyinPredictDictCandidateWord(
     : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)) {}
 
 void PinyinPredictDictCandidateWord::select(InputContext *inputContext) const {
+    engine_->learnPrediction(inputContext, word_);
     inputContext->commitString(word_);
     auto *state = inputContext->propertyFor(&engine_->factory());
     if (!state->predictWords_) {
@@ -169,9 +171,8 @@ bool sameCandidateFeature(const libime::PinyinCandidateFeature &lhs,
 
 libime::PinyinSelectionIntent
 PinyinAbstractCandidateWord::selectionIntent() const {
-    if (!candidateFeature_ || !shownDefault()) {
-        return libime::PinyinSelectionIntent::Passive;
-    }
+    if (!candidateFeature_) { return libime::PinyinSelectionIntent::Passive; }
+    if (!shownDefault()) { return libime::PinyinSelectionIntent::ExplicitAlternative; }
     if (sameCandidateFeature(*candidateFeature_, *shownDefault())) {
         return libime::PinyinSelectionIntent::ExplicitDefault;
     }
@@ -240,7 +241,7 @@ void CustomPhraseCandidateWord::select(InputContext *inputContext) const {
         state->customLearning_.push_back({*candidateFeature_, intent});
     }
     context.selectCustom(selectLength_, text().toString(), "",
-                         selectionIntent(), visibleDefault);
+                         selectionIntent(), visibleDefault, state->selectionSource_);
     engine_->updateUI(inputContext);
 }
 
@@ -321,7 +322,15 @@ SpellCandidateWord::SpellCandidateWord(PinyinEngine *engine, std::string word,
 void SpellCandidateWord::select(InputContext *inputContext) const {
     auto *state = inputContext->propertyFor(&engine_->factory());
     auto &context = state->context_;
-    context.selectCustom(selectLength_, word_);
+    state->updatePersonalizationPrivacy(inputContext->capabilityFlags().testAny(
+        CapabilityFlag::PasswordOrSensitive));
+    if (candidateFeature_ && !state->personalizationBlocked()) {
+        if (state->customLearning_.size() >= 16) { state->customLearning_.erase(state->customLearning_.begin()); }
+        state->customLearning_.push_back({*candidateFeature_, selectionIntent()});
+    }
+    context.selectCustom(selectLength_, word_, "", selectionIntent(),
+                         shownDefault().value_or(libime::PinyinCandidateFeature{}),
+                         state->selectionSource_);
     engine_->updateUI(inputContext);
 }
 
@@ -352,7 +361,8 @@ void PinyinCandidateWord::select(InputContext *inputContext) const {
         CapabilityFlag::PasswordOrSensitive));
     const auto visibleDefault = shownDefault().value_or(
         libime::PinyinCandidateFeature{});
-    context.selectCandidatesToCursor(idx_, selectionIntent(), visibleDefault);
+    context.selectCandidatesToCursor(idx_, selectionIntent(), visibleDefault,
+                                     state->selectionSource_);
     engine_->updateUI(inputContext);
 }
 
@@ -433,7 +443,7 @@ void CustomCloudPinyinCandidateWord::select(InputContext *inputContext) const {
     CloudPinyinCandidateWord::select(inputContext);
 }
 
-enum { PINYIN_FORGET, PINYIN_CUSTOMPHRASE, PINYIN_DELETE_CUSTOMPHRASE };
+enum { PINYIN_FORGET, PINYIN_CUSTOMPHRASE, PINYIN_DELETE_CUSTOMPHRASE, PINYIN_UNDO_LEARNING };
 
 PinyinActionableCandidateList::PinyinActionableCandidateList(
     PinyinEngine *engine, InputContext *inputContext)
@@ -471,6 +481,14 @@ std::vector<CandidateAction> PinyinActionableCandidateList::candidateActions(
         action.setText(_("Delete from custom phrase"));
         result.push_back(std::move(action));
     }
+    const auto *learned = dynamic_cast<const PinyinAbstractCandidateWord *>(&candidate);
+    if (learned && learned->candidateFeature() &&
+        engine_->canUndoLearning(inputContext_, *learned->candidateFeature())) {
+        CandidateAction action;
+        action.setId(PINYIN_UNDO_LEARNING);
+        action.setText(_("Undo last selection learning"));
+        result.push_back(std::move(action));
+    }
 
     return result;
 }
@@ -478,6 +496,12 @@ std::vector<CandidateAction> PinyinActionableCandidateList::candidateActions(
 void PinyinActionableCandidateList::triggerAction(
     const CandidateWord &candidate, int id) {
     switch (id) {
+    case PINYIN_UNDO_LEARNING: {
+        const auto *learned = dynamic_cast<const PinyinAbstractCandidateWord *>(&candidate);
+        if (learned && learned->candidateFeature()) {
+            engine_->undoLearning(inputContext_, *learned->candidateFeature());
+        }
+    } break;
     case PINYIN_FORGET: {
         if (const auto *pinyinCandidate =
                 dynamic_cast<const PinyinCandidateWord *>(&candidate)) {

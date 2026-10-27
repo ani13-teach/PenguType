@@ -179,8 +179,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                     }
                 }
                 asrEditor = null
+                refreshPersonalizationContext()
             },
             onError = { message ->
+                asrEditor = null
+                refreshPersonalizationContext()
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             },
             onStreamReady = ::beginSpeechDraft,
@@ -189,6 +192,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             onStreamFinished = { text, audioDurationMs, requestDurationMs ->
                 releaseSpeechDraft()
                 asrEditor = null
+                refreshPersonalizationContext()
                 if (text.isNotBlank() && !streamHistoryRecorded) {
                     streamHistoryRecorded = true
                     lifecycleScope.launch {
@@ -217,12 +221,13 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             editorEpoch, ic, selection.latest.start, selection.latest.end
         ) else null
         speechDraft = pending
-        // Even a connecting draft must not expose editor context to the pinyin engine.
+        // Both HTTP recognition and connecting streams isolate pinyin context.
         refreshPersonalizationContext()
         val result = asrController.start()
         if (result != AsrSessionController.StartResult.Started && speechDraft === pending) {
             speechDraft = null
             asrEditor = null
+            refreshPersonalizationContext()
         }
         when (result) {
             AsrSessionController.StartResult.Started -> Unit
@@ -253,6 +258,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         releaseSpeechDraft()
         asrEditor = null
         asrController.cancel()
+        refreshPersonalizationContext()
     }
 
     private fun beginSpeechDraft(): Boolean {
@@ -553,7 +559,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
                 personalizationReady && personalizationEditor === currentInputConnection &&
                 !capabilityFlags.has(CapabilityFlag.Password) &&
                 !capabilityFlags.has(CapabilityFlag.Sensitive) &&
-                speechDraft == null && !speechFcitxIsolated
+                asrEditor == null && speechDraft == null && !speechFcitxIsolated
         }
         updatePersonalizationContext(snapshot.editorEpoch, snapshot.revision,
             if (valid) snapshot.leftText else "", valid)
@@ -575,7 +581,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             !capabilityFlags.has(CapabilityFlag.Password) &&
             !capabilityFlags.has(CapabilityFlag.Sensitive) &&
             capabilityFlags.has(CapabilityFlag.SurroundingText) &&
-            speechDraft == null && !speechFcitxIsolated
+            asrEditor == null && speechDraft == null && !speechFcitxIsolated
         return PersonalizationContextSnapshot.capture(epoch, revision, selectionStart, selectionEnd,
             if (composing.isEmpty()) -1 else composing.start,
             if (composing.isEmpty()) -1 else composing.end, composingText.toString(), allowed) { request ->

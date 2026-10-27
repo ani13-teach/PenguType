@@ -12,6 +12,7 @@
 namespace libime {
 enum class PinyinInputKind { Full, Abbreviated, Mixed, Correction };
 enum class PinyinSelectionIntent { Passive, ExplicitDefault, ExplicitAlternative };
+enum class PinyinSelectionSource { Automatic, DefaultAcceptance, DirectSelection };
 
 // Owning snapshots: providers and learning consumers may retain these values.
 struct PinyinCandidateFeature {
@@ -28,9 +29,17 @@ struct PinyinCandidateFeature {
     // from their whole candidate; they are alignment evidence, not new paths.
     float baseScore = 0;
     size_t originalOrder = 0;
+    // Read-only boundary used by the final visible ranking layer.
+    unsigned spellingTier = 0;
     // Reliable, contiguous one-syllable/one-character lattice alignment only.
     // At most 35 atomic items; every item's parts is empty. Empty means unknown.
     std::vector<PinyinCandidateFeature> parts;
+};
+struct PinyinSelectionSnapshot {
+    PinyinCandidateFeature chosen;
+    PinyinCandidateFeature shownDefault;
+    PinyinSelectionIntent intent = PinyinSelectionIntent::Passive;
+    PinyinSelectionSource source = PinyinSelectionSource::Automatic;
 };
 struct PinyinLearningSpan {
     PinyinCandidateFeature chosen;

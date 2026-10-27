@@ -795,6 +795,9 @@ msgid "Fuzzy Pinyin"
 msgstr "模糊拼音"
 
 #: im/pinyin/pinyincandidate.cpp:378
+msgid "Undo last selection learning"
+msgstr "撤销上次选词学习"
+
 msgid "Forget candidate"
 msgstr "忘记候选词"
 

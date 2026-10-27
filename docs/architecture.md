@@ -98,19 +98,19 @@ project/
 原生主目录：
 `lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons/im/pinyin/`。
 
-- `personalization.h/.cpp`：有界的 `PreferenceStore`、评分、观察、撤销接口、序列化校验。
+- `personalization.h/.cpp`：有界的 `PreferenceStore`、主动/默认弱信号、快速响应、拼写弱共享、组合支持、有界淘汰、保护槽位重排、事件撤销和 v3 序列化校验。
 - `pinyin.cpp` 与候选相关文件：在最终候选列表中应用偏好，区分实际显示默认与显式改选，完成非敏感提交后学习。
-- `lib/libime/src/main/cpp/libime/src/libime/pinyin/`：候选特征、选择证据、分段学习接口。
+- `lib/libime/src/main/cpp/libime/src/libime/pinyin/`：候选特征、`PinyinSelectionSource` 来源、拥有型真实选择快照 `selectionSnapshots()`，以及校验连续分选和读音的 `completedComposition()`。
 - Android `input/PersonalizationContextSnapshot.kt` 与 `FcitxInputMethodService.kt`：读取有限、可靠左侧文本，通过现有 JNI/frontend 接口更新上下文。
 
 设计边界：
 
-1. 手动固定/明确 pin 优先；自动个性化加分有限，默认模板为软候选，不无条件抢占第一。
-2. 依据输入边界、全拼/双拼方案、类别及读音隔离强偏好；默认接受只产生受限弱信号。
-3. 左侧文本最多 128 码点；密码/敏感字段、旧字段、不可靠坐标、选择区间及语音草稿隔离等情况下上下文失效。
+1. 手动固定/明确 pin 优先；解码器原始顺序、native candidateIndex 和模板 soft 锚点不加学习分。symbol/Lua 展开后、刷新真实默认项前，在最终可见列表分配保护槽位；高等级先分配，同级按明确选择序号和稳定身份。资源不足时保留高优先项与剩余原相对顺序。
+2. 精确身份含规范化输入、文字、读音、方案和类别。主动点选/数字键含首项计强信号，默认接受计弱信号，自动选择不学；主动一次短期前 3，同组连续两次竞争第一，近期按同组 8 次有效选择过期。长期 1/2/3/4 次目标前 8/5/3/1，上限 15。正常拼写同词同读音只提供较弱公共加成，不跨纠错或方案复制次数。容量满时有界替换未固定的弱旧记录。
+3. 左侧文本最多 128 码点，回声预测使用同一窗口规则；密码/敏感字段、旧字段、不可靠坐标、选择区间和 HTTP/实时语音隔离时上下文失效。同次完整可靠分选立即形成整词；跨次仅连接两段已证明相邻的真实提交，同一组合第 3 次后产生整词，缺少回声或读音不拼接。派生词使用独立词典槽，由偏好数据重建并随撤销、遗忘、淘汰同步。
 4. 周围文本更新不能任意触发候选 UI 重排；新输入/组合边界使用可靠快照，旧异步请求由代次/修订信息过滤。
-5. `pinyin/user.preferences` 是独立偏好 sidecar，原子保存；不清空或改写旧 `user.history` 格式，不把裸周围文本落盘。
-6. 不从 Backspace 推断自动撤销；不能凭偏好创造被解码器剪掉的候选。
+5. `pinyin/user.preferences` 写 v3、读 v1/v2/v3，保存计数、弱支持、近期、组合和 pins；坏流事务性拒绝并保护原件。v1 不推算次数，v2 保留已有计数；首次覆盖前原子备份对应 `.v1.bak`/`.v2.bak`，失败保持原文件和 dirty。safeSave 成功才标记 clean；不改旧 `user.history` 格式，不把裸周围文本落盘。
+6. 不从 Backspace 推断自动撤销。候选动作 ID 3 仅对同 InputContext 最近一次有效提交的精确已学身份开放，重放最多 64 个事件撤销排序/组合支持并同步派生词典，不撤销文本和独立 history。其他提交/forget/隐私切换使入口失效；Android 现有动作桥透传整数 ID。清除全部学习保留手动 pins 和自定义短语；清空前未完成组合不在完成时重新写回旧学习。
 
 旧默认模板与完全相同的旧手动固定项存在识别歧义，不宣称已自动迁移所有历史固定意图。更多设计细节见 [原始计划](pinyin-personalization-plan.md)，但实施状态须查源码及实际测试。
 

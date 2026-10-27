@@ -2,6 +2,7 @@
 #ifndef FCITX_PINYIN_PERSONALIZATION_H
 #define FCITX_PINYIN_PERSONALIZATION_H
 
+#include <cstddef>
 #include <cstdint>
 #include <iosfwd>
 #include <memory>
@@ -11,7 +12,8 @@
 namespace fcitx::personalization {
 
 enum class InputKind { Full, Abbreviated, Mixed, Correction };
-enum class Intent { Passive, Default, Alternative };
+enum class Intent { Passive, Default, Alternative, ActiveDefault };
+enum class CompositionOrigin { SameComposition, AdjacentCommits };
 
 struct Query {
     std::string input;
@@ -27,10 +29,28 @@ struct Observation {
     Query query;
     Intent intent = Intent::Passive;
 };
+struct CompositionObservation {
+    Query query;
+    CompositionOrigin origin = CompositionOrigin::SameComposition;
+};
 using LearningId = uint64_t;
+struct Rank {
+    unsigned count = 0;
+    unsigned target = 0; // One-based; zero means no learned rank.
+    uint64_t sequence = 0;
+    unsigned priority = 0;
+};
+struct RankCandidate {
+    Query query;
+    bool fixed = false;
+    size_t boundary = 0;
+};
+// Returns original indices. Fixed slots and boundary groups never move.
+std::vector<size_t> rankCandidates(const std::vector<RankCandidate> &,
+                                 const class PreferenceStore &);
 
-// Standard C++17 only. Call from one engine thread. All scores are finite,
-// nonnegative and <= 16; manual pin ordering belongs to the caller.
+// Standard C++17 only. Call from one engine thread. Manual pin ordering
+// belongs to the caller; shared pronunciation evidence is always weak.
 class PreferenceStore {
 public:
     PreferenceStore();
@@ -40,20 +60,21 @@ public:
     PreferenceStore(PreferenceStore &&) noexcept;
     PreferenceStore &operator=(PreferenceStore &&) noexcept;
 
-    // Full/abbreviated/mixed inputs share bounded explicit word preferences
-    // only with the same nonempty resolved pronunciation and scheme. Correction
-    // inputs and pronunciation-less custom entries keep exact-input strength.
+    // Legacy diagnostic support only; never added to decoder scores.
     float score(const Query &) const;
-    // One completed, non-sensitive submission = one event, including an empty
-    // batch. Duplicate identities within a batch count once (strongest intent).
-    // Returns zero for oversized batches or exhausted event identifiers.
-    LearningId observe(const std::vector<Observation> &);
-    // Replays the most recent 64 events without this batch, including its
-    // decay and saturation effects. IDs are process-local and not persisted.
+    Rank rank(const Query &) const;
+    bool needsLegacyBackup() const;
+    unsigned loadedVersion() const;
+    // Exact identities count once per event, using the strongest intent.
+    // Returns zero for ineffective/oversized batches or exhausted identifiers.
+    LearningId observe(const std::vector<Observation> &,
+                       const std::vector<CompositionObservation> & = {});
+    std::vector<Query> learnedPhrases() const;
+    void clearPhrases();
+    void clearLearned();
+    // Replays the most recent 64 effective batches. IDs are process-local.
     bool undo(LearningId);
-    // Ordinary inputs: removes every spelling of this text/pronunciation/scheme
-    // in every context. Correction or unknown-reading inputs: exact identity
-    // only. Also clears shared lexical evidence; establishes a new undo boundary.
+    // Removes only this exact identity and establishes a new undo boundary.
     void forget(const Query &);
     void setManualPin(const std::string &input, const std::string &text,
                       bool pinned);

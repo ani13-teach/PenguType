@@ -391,6 +391,17 @@ public:
     PinyinState(PinyinEngine *engine);
 
     libime::PinyinContext context_;
+    libime::PinyinSelectionSource selectionSource_ = libime::PinyinSelectionSource::DirectSelection;
+    bool navigated_ = false;
+    struct CommitEvidence {
+        personalization::Query query;
+        uint64_t expectedHash = 0;
+        size_t expectedCursor = 0;
+        bool confirmed = false;
+    };
+    std::optional<CommitEvidence> commitEvidence_;
+    std::optional<uint64_t> editorHash_;
+    size_t editorCursor_ = 0;
     bool lastIsPunc_ = false;
 
     PinyinMode mode_ = PinyinMode::Normal;
@@ -411,6 +422,8 @@ public:
     std::optional<uint64_t> frozenContextHash_;
     bool contextFrozen_ = false;
     std::vector<libime::PinyinLearningSpan> customLearning_;
+    personalization::LearningId undoLearning_ = 0;
+    std::vector<personalization::Query> undoQueries_;
     void updatePersonalizationPrivacy(bool sensitive);
     bool personalizationBlocked() const {
         return personalizationDisabled_ || compositionSensitive_;
@@ -427,6 +440,16 @@ public:
     int keyReleased_ = -1;
     int keyReleasedIndex_ = -2;
     uint64_t lastKeyPressedTime_ = 0;
+};
+
+class PinyinSelectionGuard {
+public:
+    PinyinSelectionGuard(PinyinState *state, libime::PinyinSelectionSource source)
+        : state_(state), previous_(state->selectionSource_) { state_->selectionSource_ = source; }
+    ~PinyinSelectionGuard() { state_->selectionSource_ = previous_; }
+private:
+    PinyinState *state_;
+    libime::PinyinSelectionSource previous_;
 };
 
 class PinyinEngine final : public InputMethodEngineV3,
@@ -485,6 +508,9 @@ public:
     void initPredict(InputContext *inputContext);
     void updatePredict(InputContext *inputContext);
 
+    bool canUndoLearning(InputContext *, const libime::PinyinCandidateFeature &) const;
+    void undoLearning(InputContext *, const libime::PinyinCandidateFeature &);
+    void learnPrediction(InputContext *, const std::string &);
     void updateUI(InputContext *inputContext);
     void updateFilter(InputContext *inputContext);
 
@@ -535,6 +561,11 @@ private:
 
     std::pair<Text, Text> preedit(InputContext *inputContext) const;
     std::string preeditCommitString(InputContext *inputContext) const;
+    std::string visibleDefaultCommitText(InputContext *) const;
+    void syncLearnedPhrases();
+    std::vector<libime::HistoryBigram::WordWithCode> collectAdjacentCommit(
+        InputContext *, const std::optional<personalization::Query> &,
+        std::vector<personalization::CompositionObservation> &);
 
 #ifdef FCITX_HAS_LUA
     std::vector<std::string>
@@ -564,6 +595,11 @@ private:
     std::unique_ptr<libime::PinyinIME> ime_;
     std::vector<std::regex> quickphraseTriggerRegex_;
     std::unique_ptr<personalization::PreferenceStore> preferences_;
+    personalization::LearningId lastLearning_ = 0;
+    std::string legacyPreferences_;
+    bool preferencesWriteProtected_ = false;
+    size_t learnedPhraseDict_ = 0;
+    std::vector<std::pair<std::string, std::string>> learnedPhraseEntries_;
     std::unordered_set<std::string> customPhraseTemplateIdentities_;
 
     KeyList selectionKeys_;

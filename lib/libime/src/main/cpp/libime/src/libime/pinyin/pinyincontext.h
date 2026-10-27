@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -68,9 +69,15 @@ public:
     // Returned SentenceResult scores and lattice paths are never rewritten.
     void setCandidateScoreProvider(PinyinCandidateScoreProvider provider);
     PinyinCandidateFeature candidateFeatureToCursor(size_t idx) const;
-    void selectCandidatesToCursor(size_t idx, PinyinSelectionIntent intent,
-                                  const PinyinCandidateFeature &shownDefault);
+    void selectCandidatesToCursor(
+        size_t idx, PinyinSelectionIntent intent,
+        const PinyinCandidateFeature &shownDefault,
+        PinyinSelectionSource source = PinyinSelectionSource::Automatic);
     std::vector<PinyinLearningSpan> learningSpans() const;
+    std::vector<PinyinSelectionSnapshot> selectionSnapshots() const;
+    // At least two real selections covering the complete input, with known
+    // one-character/one-syllable readings and an active direct selection.
+    std::optional<PinyinCandidateFeature> completedComposition() const;
     void cancel();
     bool cancelTill(size_t pos);
 
@@ -88,7 +95,8 @@ public:
                       std::string_view encodedPinyin = "");
     void selectCustom(size_t inputLength, std::string_view segment,
                       std::string_view encodedPinyin, PinyinSelectionIntent intent,
-                      const PinyinCandidateFeature &shownDefault);
+                      const PinyinCandidateFeature &shownDefault,
+                      PinyinSelectionSource source = PinyinSelectionSource::Automatic);
 
     /// Whether the input is fully selected.
     bool selected() const;

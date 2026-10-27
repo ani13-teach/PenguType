@@ -21,6 +21,7 @@
 #include <fcitx-utils/macros.h>
 #include <fcitx-utils/standardpaths.h>
 #include <fcitx-utils/testing.h>
+#include <fcitx-utils/utf8.h>
 #include <fcitx/addoninstance.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/candidateaction.h>
@@ -840,13 +841,15 @@ void testPersonalizationClosedLoop(Instance *instance,
             bool records = false;
             while (std::getline(lines, line)) {
                 if (line.starts_with("R ")) { records = true; continue; }
-                if (line.starts_with("C ")) { break; }
+                if (line.starts_with("G ")) { break; }
                 if (!records) { continue; }
                 std::istringstream record(line);
                 std::string raw, word, code, scheme;
-                unsigned kind, longScore, recent, weak;
-                if (record >> raw >> word >> code >> scheme >> kind >> longScore >> recent >> weak) {
-                    if (raw == hex(input) && word == hex(text)) { total += longScore; }
+                unsigned kind, count, recent, weak, units, age, derived;
+                uint64_t sequence;
+                if (record >> raw >> word >> code >> scheme >> kind >> count >> recent >> sequence >> weak
+                           >> units >> age >> derived) {
+                    if (raw == hex(input) && word == hex(text)) { total += count + derived; }
                 }
             }
             return total;
@@ -883,8 +886,7 @@ void testPersonalizationClosedLoop(Instance *instance,
             return hex(key);
         };
 
-        // A full-pinyin alternative must carry its real resolved pronunciation
-        // into mixed/abbreviated candidate ranking, not merely exact-code history.
+        // A full-input choice does not manufacture mixed/abbreviated counts.
         const std::string pharmacy = "\u5236\u836f";
         type("zhiy");
         const auto mixedRankBefore = findCandidateOrDie(ic, pharmacy);
@@ -896,16 +898,23 @@ void testPersonalizationClosedLoop(Instance *instance,
                      == "\u53ea\u8981");
         select(pharmacy);
         type("zhiy");
-        FCITX_ASSERT(preferenceScore(pharmacy) > mixedScoreBefore + 7.0F);
-        FCITX_ASSERT(findCandidateOrDie(ic, pharmacy) < mixedRankBefore);
+        FCITX_ASSERT(preferenceScore(pharmacy) == mixedScoreBefore);
+        // Shared pronunciation and real history may move the visible entry,
+        // but must not manufacture an active count for another input spelling.
+        findCandidateOrDie(ic, pharmacy);
+        FCITX_ASSERT(lasting(snapshot(), "zhiy", pharmacy) == 0);
         auto *pharmacyList = ic->inputPanel().candidateList().get();
         pharmacyList->toActionable()->triggerAction(
             pharmacyList->toBulk()->candidateFromAll(findCandidateOrDie(ic, pharmacy)), 0);
-        FCITX_ASSERT(lasting(snapshot(), "zhiyao", pharmacy) == 0);
+        FCITX_ASSERT(lasting(snapshot(), "zhiyao", pharmacy) == 1);
         ic->reset();
         type("zhiyao");
-        findCandidateOrDie(ic, pharmacy);
-        FCITX_ASSERT(preferenceScore(pharmacy) == 0.0F);
+        FCITX_ASSERT(findCandidateOrDie(ic, pharmacy) < 5);
+        FCITX_ASSERT(preferenceScore(pharmacy) == 1.0F);
+        pharmacyList = ic->inputPanel().candidateList().get();
+        pharmacyList->toActionable()->triggerAction(
+            pharmacyList->toBulk()->candidateFromAll(findCandidateOrDie(ic, pharmacy)), 0);
+        FCITX_ASSERT(lasting(snapshot(), "zhiyao", pharmacy) == 0);
         ic->reset();
 
         // Fixed fixture orders make the visible defaults reproducible. Matching
@@ -922,11 +931,11 @@ void testPersonalizationClosedLoop(Instance *instance,
         FCITX_ASSERT(ic->inputPanel().candidateList()->candidate(0).text().toString() == ying);
         select(ying, movie);
         const auto composed = snapshot();
-        FCITX_ASSERT(lasting(composed, "dianying", movie) > 0);
-        FCITX_ASSERT(lasting(composed, "dian", dian) == 0);
-        FCITX_ASSERT(lasting(composed, "ying", ying) == 0);
+        FCITX_ASSERT(lasting(composed, "dianying", movie) == 1);
+        FCITX_ASSERT(lasting(composed, "dian", dian) == 1);
+        FCITX_ASSERT(lasting(composed, "ying", ying) == 1);
         type("dianying");
-        // A single completed composition must already raise the queried preference.
+        // Two reliable real selections immediately create a derived phrase.
         FCITX_ASSERT(preferenceScore(movie) > movieScoreBefore);
         ic->reset();
 
@@ -936,6 +945,19 @@ void testPersonalizationClosedLoop(Instance *instance,
         FCITX_ASSERT(findCandidateOrDie(ic, "模板甲") > 0);
         FCITX_ASSERT(findCandidateOrDie(ic, "模板乙") > 0);
         const auto beforeTemplate = findCandidateOrDie(ic, "模板甲");
+        select("模板甲");
+        type("nh");
+        FCITX_ASSERT(findCandidateOrDie(ic, "模板甲") < 5);
+        auto undoList = ic->inputPanel().candidateList();
+        const auto &undoCandidate = undoList->toBulk()->candidateFromAll(findCandidateOrDie(ic, "模板甲"));
+        bool undoAvailable = false;
+        for (const auto &action : undoList->toActionable()->candidateActions(undoCandidate)) {
+            if (action.id() == 3) { undoAvailable = true; }
+        }
+        FCITX_ASSERT(undoAvailable);
+        undoList->toActionable()->triggerAction(undoCandidate, 3);
+        FCITX_ASSERT(lasting(snapshot(), "nh", "模板甲") == 0);
+        FCITX_ASSERT(findCandidateOrDie(ic, "模板甲") == beforeTemplate);
         ic->reset();
         for (int i = 0; i < 4; ++i) {
             type("nh");
@@ -1000,12 +1022,12 @@ void testPersonalizationClosedLoop(Instance *instance,
         FCITX_ASSERT(&featurelessList->toBulk()->candidateFromAll(nativeIndex + 1)
                      == nativeCandidate);
         select(featurelessChoice);
-        FCITX_ASSERT(lasting(snapshot(), "nh", featurelessChoice) == beforeFeatureless);
+        FCITX_ASSERT(lasting(snapshot(), "nh", featurelessChoice) == beforeFeatureless + 1);
         config.setValueByPath("SpellEnabled", "False");
         pinyin->setConfig(config);
 
-        // A local correction survives spans -> observe -> decoder generation
-        // -> final merged candidates, without strengthening the unchanged 你.
+        // Real prefix and suffix choices learn independently; atomic parts
+        // cannot promote the synthetic whole sentence.
         for (int i = 0; i < 4; ++i) {
             type("nihao");
             findAndSelectCandidate(ic, "你");
@@ -1014,14 +1036,16 @@ void testPersonalizationClosedLoop(Instance *instance,
         learned = snapshot();
         FCITX_ASSERT(learned.find(hex("hao") + " " + hex("号")) != std::string::npos);
         FCITX_ASSERT(lasting(learned, "hao", "号") > 0);
-        FCITX_ASSERT(lasting(learned, "ni", "你") == 0);
+        FCITX_ASSERT(lasting(learned, "ni", "你") > 0);
         type("nihao");
-        FCITX_ASSERT(findCandidateOrDie(ic, "你号") == 0);
+        findCandidateOrDie(ic, "你号");
+        FCITX_ASSERT(lasting(learned, "nihao", "你号") > 0);
         // Forget the whole sentence removes its local hao -> 号 support too,
         // while unrelated abbreviated preferences survive. Selection can relearn.
         const auto unrelatedLasting = lasting(snapshot(), "nh", "农户");
         auto *forgetList = ic->inputPanel().candidateList().get();
-        forgetList->toActionable()->triggerAction(forgetList->candidate(0), 0);
+        forgetList->toActionable()->triggerAction(
+            forgetList->toBulk()->candidateFromAll(findCandidateOrDie(ic, "你号")), 0);
         FCITX_ASSERT(lasting(snapshot(), "hao", "号") == 0);
         FCITX_ASSERT(lasting(snapshot(), "nh", "农户") == unrelatedLasting);
         ic->reset();
@@ -1037,6 +1061,26 @@ void testPersonalizationClosedLoop(Instance *instance,
         ic->reset();
         type("nihao");
         select("你号");
+
+        // Extracting a character from a non-default whole candidate is not a
+        // real pronunciation-bearing selection of that extracted character.
+        for (const auto &key : {"[", "]"}) {
+            type("nihao");
+            auto charList = ic->inputPanel().candidateList();
+            const auto phrase = charList->candidate(0).text().toString() == "你好"
+                ? "你号" : "你好";
+            const auto phraseIndex = findCandidateOrDie(ic, phrase);
+            FCITX_ASSERT(phraseIndex > 0);
+            charList->toBulkCursor()->setGlobalCursorIndex(phraseIndex);
+            const std::string committed = std::string_view(key) == "[" ? "你"
+                : std::string_view(phrase) == "你好" ? "好" : "号";
+            const auto beforeCharacter = snapshot();
+            frontend->call<ITestFrontend::pushCommitExpectation>(committed);
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key(key), false);
+            FCITX_ASSERT(snapshot() == beforeCharacter);
+            FCITX_ASSERT(lasting(snapshot(), "nihao", committed) == 0);
+            ic->reset();
+        }
 
         // Delete a custom phrase that was merged with a native candidate must
         // forget the encoded native identity, rather than an unencoded guess.
@@ -1060,8 +1104,7 @@ void testPersonalizationClosedLoop(Instance *instance,
         FCITX_ASSERT(preferenceScore(deleteTarget) > 0.0F);
         ic->reset();
 
-        // A changed visible default after single-character filtering is weak;
-        // an actual alternative in the filtered list retains strong evidence.
+        // Direct selection remains active after filtering, including the first item.
         const auto filterSingles = [&]() {
             auto *tabbed = ic->inputPanel().candidateList()->toTabbed();
             FCITX_ASSERT(tabbed);
@@ -1081,7 +1124,7 @@ void testPersonalizationClosedLoop(Instance *instance,
         findAndSelectCandidate(ic, "你");
         const auto remainder = ic->inputPanel().candidateList()->candidate(0).text().toString();
         select(remainder, "你" + remainder);
-        FCITX_ASSERT(lasting(snapshot(), "ni", "你") == filteredDefaultBefore);
+        FCITX_ASSERT(lasting(snapshot(), "ni", "你") == filteredDefaultBefore + 1);
         type("nihao");
         filterSingles();
         const auto alternativeBefore = lasting(snapshot(), "ni", "尼");
@@ -1107,7 +1150,7 @@ void testPersonalizationClosedLoop(Instance *instance,
         FCITX_ASSERT(tabDefault == "西安" && tabDefault != beforeTabDefault);
         const auto tabLasting = lasting(snapshot(), "xian", tabDefault);
         select(tabDefault);
-        FCITX_ASSERT(lasting(snapshot(), "xian", tabDefault) == tabLasting);
+        FCITX_ASSERT(lasting(snapshot(), "xian", tabDefault) == tabLasting + 1);
 
         // Stroke filtering resets to page zero and uses that filtered first
         // entry as default. Paging away and back must preserve this identity.
@@ -1137,7 +1180,7 @@ void testPersonalizationClosedLoop(Instance *instance,
         }
         FCITX_ASSERT(filteredList->candidate(0).text().toString() == strokeDefault);
         select(strokeDefault);
-        FCITX_ASSERT(lasting(snapshot(), "hao", strokeDefault) == strokeLasting);
+        FCITX_ASSERT(lasting(snapshot(), "hao", strokeDefault) == strokeLasting + 1);
 
         // A real template counterpart retains its rank even at order 3.
         type("shangtou");
@@ -1247,8 +1290,7 @@ void testPersonalizationClosedLoop(Instance *instance,
         }
         pinyin->setSubConfig("customphrase", RawConfig{});
 
-        // Surrounding updates cache only: list and its actual displayed default
-        // remain unchanged until the next input. Score and observe freeze A.
+        // Surrounding updates do not rerank the active list; only opaque context hashes persist.
         ic->setCapabilityFlags(CapabilityFlag::SurroundingText);
         ic->surroundingText().setText("场景甲", 3, 3);
         ic->updateSurroundingText();
@@ -1325,7 +1367,7 @@ void testPersonalizationClosedLoop(Instance *instance,
                          ic->inputPanel().candidateList()->empty());
             // The following ordinary combination learns again normally.
             type("nh");
-            select("农户");
+            select(ic->inputPanel().candidateList()->candidate(0).text().toString() == "农户" ? "南海" : "农户");
             FCITX_ASSERT(snapshot() != beforeTaintedPreferences);
             ic->reset();
         }
@@ -1356,7 +1398,7 @@ void testPersonalizationClosedLoop(Instance *instance,
         FCITX_ASSERT(learningSnapshot() == beforeSensitiveFocusLearning);
         FCITX_ASSERT(!ic->inputPanel().candidateList() || ic->inputPanel().candidateList()->empty());
         type("nh");
-        select("农户");
+        select(ic->inputPanel().candidateList()->candidate(0).text().toString() == "农户" ? "南海" : "农户");
         FCITX_ASSERT(snapshot() != beforeSensitiveFocus);
         ic->reset();
 
@@ -1374,8 +1416,7 @@ void testPersonalizationClosedLoop(Instance *instance,
 
         // Dedicated test mappings enter through the same stream loader used
         // by sp.dat. No user profile or unrelated filesystem location is read.
-        // Equivalent mappings share a scheme; changed mappings isolate strong
-        // input preferences while lexical sharing remains bounded.
+        // Equivalent mappings share a scheme; changed mappings isolate counts.
         ic->reset();
         const auto writeProfile = [&](const std::string &mapping) {
             std::ofstream out(fixtureRoot / "test/personalization/pinyin/sp.dat");
@@ -1399,7 +1440,7 @@ void testPersonalizationClosedLoop(Instance *instance,
         select(profileChoice, "你" + profileChoice);
         type("hc");
         const float profileAScore = preferenceScore(profileChoice);
-        FCITX_ASSERT(profileAScore > 1.0F);
+        FCITX_ASSERT(profileAScore == 1.0F);
         ic->reset();
         writeProfile("# Same semantic mapping, different spelling/order/name\n"
                      "方案名称=另一个测试名\ne=EE\nhao=HC\nni=NI\n");
@@ -1434,9 +1475,9 @@ void testPersonalizationClosedLoop(Instance *instance,
         FCITX_ASSERT(failing.bad());
         FCITX_ASSERT(pinyin->callWithSignature<bool()>("PinyinEngine::preferencesDirty"));
         const auto expected = snapshot();
-        FCITX_ASSERT(lasting(expected, "dianying", movie) > 0);
-        FCITX_ASSERT(lasting(expected, "dian", dian) == 0);
-        FCITX_ASSERT(lasting(expected, "ying", ying) == 0);
+        FCITX_ASSERT(lasting(expected, "dianying", movie) == 1);
+        FCITX_ASSERT(lasting(expected, "dian", dian) == 1);
+        FCITX_ASSERT(lasting(expected, "ying", ying) == 1);
         // Existing setupTestingEnvironment disables user writes. A failed
         // atomic save must leave the in-memory store available for retry.
         pinyin->save();
@@ -1445,6 +1486,261 @@ void testPersonalizationClosedLoop(Instance *instance,
         config.setValueByPath("WordCandidateLimit", "15");
         config.setValueByPath("SpellEnabled", "True");
         pinyin->setConfig(config);
+    });
+}
+
+void testSelectionSourcesAndAdjacentLearning(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *engine = instance->addonManager().addon("pinyin");
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>("learning-r2");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        instance->setCurrentInputMethod(ic, "pinyin", true);
+        RawConfig config;
+        config.setValueByPath("Prediction", "False");
+        config.setValueByPath("SpellEnabled", "False");
+        config.setValueByPath("WordCandidateLimit", "0");
+        config.setValueByPath("PreeditMode", "CommitPreview");
+        config.setValueByPath("SwitchInputMethodBehavior", "CommitDefault");
+        engine->setConfig(config);
+        engine->setSubConfig("clearalldict", RawConfig{});
+        auto type = [&](std::string_view input) {
+            for (char c : input) {
+                frontend->call<ITestFrontend::keyEvent>(uuid, Key(std::string(1, c)), false);
+            }
+        };
+        auto select = [&](std::string_view text, std::string_view commit) {
+            frontend->call<ITestFrontend::pushCommitExpectation>(std::string(commit));
+            findAndSelectCandidate(ic, text);
+        };
+        auto wire = [&]() {
+            std::ostringstream out;
+            FCITX_ASSERT(engine->callWithSignature<bool(std::ostream &)>("PinyinEngine::writePreferences", out));
+            return out.str();
+        };
+        auto score = [&](const std::string &text) {
+            return engine->callWithSignature<float(InputContext *, const std::string &)>(
+                "PinyinEngine::candidatePreferenceScore", ic, text);
+        };
+        auto echo = [&](const std::string &text, unsigned cursor) {
+            ic->surroundingText().setText(text, cursor, cursor);
+            ic->updateSurroundingText();
+        };
+        auto derived = [&](std::string_view input, std::string_view text) {
+            auto hex = [](std::string_view s) {
+                constexpr char digits[] = "0123456789abcdef";
+                std::string result;
+                for (unsigned char c : s) { result += digits[c >> 4]; result += digits[c & 15]; }
+                return result;
+            };
+            std::istringstream in(wire());
+            std::string line;
+            bool active = false;
+            while (std::getline(in, line)) {
+                if (line.starts_with("A ")) { active = true; continue; }
+                if (line.starts_with("P ")) { break; }
+                if (!active) { continue; }
+                std::istringstream row(line);
+                std::string raw, word, code, scheme;
+                unsigned kind, support, learned;
+                if (row >> raw >> word >> code >> scheme >> kind >> support >> learned) {
+                    if (raw == hex(input) && word == hex(text)) { return learned != 0; }
+                }
+            }
+            return false;
+        };
+
+        type("hao");
+        const auto first = ic->inputPanel().candidateList()->candidate(0).text().toString();
+        frontend->call<ITestFrontend::pushCommitExpectation>(first);
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("space"), false);
+        type("hao");
+        FCITX_ASSERT(score(first) == 0);
+        select(first, first);
+        type("hao");
+        FCITX_ASSERT(score(first) == 1);
+        select(first, first);
+        type("hao");
+        FCITX_ASSERT(ic->inputPanel().candidateList()->candidate(0).text().toString() == first);
+        FCITX_ASSERT(score(first) == 2);
+        ic->reset();
+
+        // Two real abbreviated selections create a word without touching the legacy user dictionary.
+        type("hd");
+        findAndSelectCandidate(ic, "好");
+        select("的", "好的");
+        FCITX_ASSERT(derived("hd", "好的"));
+        type("hd");
+        auto list = ic->inputPanel().candidateList();
+        const auto &whole = list->toBulk()->candidateFromAll(findCandidateOrDie(ic, "好的"));
+        bool undo = false;
+        for (const auto &action : list->toActionable()->candidateActions(whole)) {
+            if (action.id() == 3) { undo = true; }
+        }
+        FCITX_ASSERT(undo);
+        std::ostringstream legacyBeforeUndo;
+        FCITX_ASSERT(engine->callWithSignature<bool(std::ostream &)>(
+            "PinyinEngine::writeLearningState", legacyBeforeUndo));
+        list->toActionable()->triggerAction(whole, 3);
+        FCITX_ASSERT(!derived("hd", "好的"));
+        std::ostringstream legacyAfterUndo;
+        FCITX_ASSERT(engine->callWithSignature<bool(std::ostream &)>(
+            "PinyinEngine::writeLearningState", legacyAfterUndo));
+        FCITX_ASSERT(legacyAfterUndo.str() == legacyBeforeUndo.str());
+        ic->reset();
+
+        ic->setCapabilityFlags(CapabilityFlags{CapabilityFlag::SurroundingText, CapabilityFlag::Preedit});
+        for (unsigned trial = 1; trial <= 3; ++trial) {
+            ic->reset();
+            echo("起", 1);
+            type("hao");
+            select("好", "好");
+            // An actual editor echo, not merely a cached prediction, proves adjacency.
+            echo("起好", 2);
+            type("de");
+            select("的", "的");
+            FCITX_ASSERT(derived("haode", "好的") == (trial == 3));
+            echo("起好的", 3);
+        }
+        ic->reset();
+        echo("起", 1);
+        type("hao");
+        select("好", "好");
+        echo("起好外", 3); // External insertion breaks the previous-commit chain.
+        type("ba");
+        select("吧", "吧");
+        FCITX_ASSERT(!derived("haoba", "好吧"));
+        ic->reset();
+
+        // Android echoes retain at most 128 code points, including supplementary Han.
+        auto tail128 = [](const std::string &text) {
+            const auto length = utf8::length(text);
+            auto chars = utf8::MakeUTF8CharRange(text);
+            auto first = std::next(chars.begin(), length > 128 ? length - 128 : 0);
+            std::string result;
+            for (; first != chars.end(); ++first) { result += first.view(); }
+            return result;
+        };
+        for (const unsigned leftSize : {127U, 128U}) {
+            engine->setSubConfig("clearalldict", RawConfig{});
+            const auto prefix = std::string("\U00020000") + std::string(leftSize - 1, 'x');
+            FCITX_ASSERT(utf8::length(prefix) == leftSize);
+            for (unsigned trial = 1; trial <= 3; ++trial) {
+                ic->reset();
+                echo(prefix, leftSize);
+                type("hao"); select("好", "好");
+                const auto afterFirst = tail128(prefix + "好");
+                echo(afterFirst, utf8::length(afterFirst));
+                type("de"); select("的", "的");
+                FCITX_ASSERT(derived("haode", "好的") == (trial == 3));
+                const auto afterSecond = tail128(afterFirst + "的");
+                echo(afterSecond, utf8::length(afterSecond));
+            }
+        }
+
+        // Native frontends can retain a suffix: accept an unchanged suffix only.
+        for (const bool changeSuffix : {false, true}) {
+            ic->reset();
+            engine->setSubConfig("clearalldict", RawConfig{});
+            for (unsigned trial = 1; trial <= 3; ++trial) {
+                ic->reset();
+                echo("起尾", 1);
+                type("hao"); select("好", "好");
+                echo(changeSuffix ? "起好外" : "起好尾", 2);
+                type("de"); select("的", "的");
+                FCITX_ASSERT(derived("haode", "好的") == (!changeSuffix && trial == 3));
+            }
+        }
+        ic->reset();
+
+        // Clearing a half-selected draft preserves its text but suppresses all of its learning.
+        for (const auto *clear : {"clearuserdict", "clearalldict"}) {
+            engine->setSubConfig("clearalldict", RawConfig{});
+            type("hd");
+            findAndSelectCandidate(ic, "好");
+            engine->setSubConfig(clear, RawConfig{});
+            const auto cleared = wire();
+            std::ostringstream historyBefore;
+            FCITX_ASSERT(engine->callWithSignature<bool(std::ostream &)>(
+                "PinyinEngine::writeLearningState", historyBefore));
+            FCITX_ASSERT(!ic->inputPanel().preedit().empty());
+            select("的", "好的");
+            FCITX_ASSERT(wire() == cleared);
+            FCITX_ASSERT(!derived("hd", "好的"));
+            std::ostringstream historyAfter;
+            FCITX_ASSERT(engine->callWithSignature<bool(std::ostream &)>(
+                "PinyinEngine::writeLearningState", historyAfter));
+            FCITX_ASSERT(historyAfter.str() == historyBefore.str());
+            type("hao"); select("好", "好"); // A new draft may learn normally again.
+            type("hao");
+            FCITX_ASSERT(score("好") == 1);
+            ic->reset();
+        }
+
+        // Final displayed default, embedded preview and switch-commit share one identity.
+        type("hao");
+        list = ic->inputPanel().candidateList();
+        const auto visible = list->toBulk()->candidateFromAll(0).text().toString();
+        FCITX_ASSERT(list->toPageable()->hasNext());
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("Page_Down"), false);
+        FCITX_ASSERT(list->candidate(0).text().toString() != visible);
+        FCITX_ASSERT(list->toBulk()->candidateFromAll(0).text().toString() == visible);
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == visible);
+        frontend->call<ITestFrontend::pushCommitExpectation>(visible);
+        instance->setCurrentInputMethod(ic, "shuangpin", true);
+        instance->setCurrentInputMethod(ic, "pinyin", true);
+
+        // Spell entries participate in the same full-input competition domain.
+        engine->setSubConfig("clearalldict", RawConfig{});
+        config.setValueByPath("SpellEnabled", "True");
+        config.setValueByPath("SymbolsEnabled", "False");
+        engine->setConfig(config);
+        type("nice");
+        const auto englishIndex = findCandidateOrDie(ic, "nice");
+        FCITX_ASSERT(englishIndex >= 2);
+        list = ic->inputPanel().candidateList();
+        std::string chinese;
+        for (int i = englishIndex + 1; i < list->toBulk()->totalSize(); ++i) {
+            const auto text = list->toBulk()->candidateFromAll(i).text().toString();
+            if (text.size() == 6 && std::all_of(text.begin(), text.end(),
+                    [](unsigned char c) { return c >= 0x80; })) { chinese = text; break; }
+        }
+        FCITX_ASSERT(!chinese.empty());
+        select(chinese, chinese);
+        type("nice");
+        FCITX_ASSERT(findCandidateOrDie(ic, chinese) < 3);
+        select(chinese, chinese);
+        type("nice");
+        FCITX_ASSERT(findCandidateOrDie(ic, chinese) == 0);
+        FCITX_ASSERT(findCandidateOrDie(ic, "nice") > 0);
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == chinese);
+        ic->reset();
+        config.setValueByPath("SpellEnabled", "False");
+        engine->setConfig(config);
+
+        // Recreate adjacent evidence after the mixed-language isolation check.
+        for (unsigned trial = 0; trial < 3; ++trial) {
+            ic->reset();
+            echo("起", 1);
+            type("hao"); select("好", "好"); echo("起好", 2);
+            type("de"); select("的", "的"); echo("起好的", 3);
+        }
+        const auto beforeClear = wire();
+        FCITX_ASSERT(derived("haode", "好的"));
+        engine->setSubConfig("clearuserdict", RawConfig{});
+        FCITX_ASSERT(!derived("haode", "好的"));
+        type("hao");
+        FCITX_ASSERT(score("好") > 0); // Phrase clearing preserves explicit selection ranking.
+        ic->reset();
+        engine->setSubConfig("clearalldict", RawConfig{});
+        FCITX_ASSERT(wire() != beforeClear);
+        type("hao");
+        FCITX_ASSERT(score("好") == 0);
+        ic->reset();
+        config.setValueByPath("SpellEnabled", "True");
+        config.setValueByPath("PreeditMode", "No");
+        config.setValueByPath("SymbolsEnabled", "True");
+        engine->setConfig(config);
     });
 }
 
@@ -1646,6 +1942,7 @@ int main() {
     testPin(&instance);
     testCandidateSelectionKeepsOriginalIndex(&instance);
     testPersonalizationClosedLoop(&instance, fixtureRoot);
+    testSelectionSourcesAndAdjacentLearning(&instance);
     testQuickPhraseTrigger(&instance);
     testVQuickPhraseTrigger(&instance);
     testPunctuation(&instance);

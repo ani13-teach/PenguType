@@ -81,6 +81,8 @@ public:
     size_t selectLength() const { return selectLength_; }
     bool softTemplate() const { return softTemplate_; }
     bool manualPin() const { return manualPin_; }
+    bool fixedSpelling() const { return fixedSpelling_; }
+    void setFixedSpelling(bool value) { fixedSpelling_ = value; }
     void setManualPin(bool value) { manualPin_ = value; }
     void setSoftTemplate(bool value) { softTemplate_ = value; }
     virtual bool isPinyinCandidate() const { return false; }
@@ -105,6 +107,7 @@ public:
 protected:
     bool softTemplate_ = false;
     bool manualPin_ = false;
+    bool fixedSpelling_ = false;
     const size_t selectLength_;
     const CandidateOrder order_;
     std::optional<libime::PinyinCandidateFeature> candidateFeature_;

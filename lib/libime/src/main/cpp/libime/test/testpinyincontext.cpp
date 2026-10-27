@@ -658,7 +658,14 @@ void testPersonalization() {
         FCITX_ASSERT(span.chosen.parts.size() == 1 && matchesWindow(alternative, span.chosen));
     }
     auto retainedSpans = spans;
+    const auto snapshots = c.selectionSnapshots();
+    FCITX_ASSERT(snapshots.size() == 1);
+    FCITX_ASSERT(snapshots[0].chosen.text == "你号");
+    FCITX_ASSERT(snapshots[0].shownDefault.text == "你好");
+    FCITX_ASSERT(snapshots[0].intent == PinyinSelectionIntent::ExplicitAlternative);
     c.cancel();
+    FCITX_ASSERT(c.selectionSnapshots().empty());
+    FCITX_ASSERT(snapshots[0].chosen.text == "你号");
     FCITX_ASSERT(c.learningSpans().empty());
     FCITX_ASSERT(retainedSpans[1].chosen.parts.front().text == "号");
     c.selectCandidatesToCursor(candidateIndex(c, "你好", "ni'hao"),
@@ -709,6 +716,9 @@ void testPersonalization() {
     c.type("nihao");
     shown = c.candidateFeatureToCursor(candidateIndex(c, "你好", "ni'hao"));
     c.selectCustom(5, "你号", "", PinyinSelectionIntent::ExplicitAlternative, shown);
+    FCITX_ASSERT(c.selectionSnapshots().size() == 1);
+    FCITX_ASSERT(c.selectionSnapshots()[0].intent == PinyinSelectionIntent::ExplicitAlternative);
+    FCITX_ASSERT(c.selectionSnapshots()[0].chosen.text == "你号");
     FCITX_ASSERT(c.learningSpans().front().chosen.encodedPinyin.empty());
     FCITX_ASSERT(c.learningSpans().front().chosen.parts.empty());
     FCITX_ASSERT(c.learningSpans().front().intent == PinyinSelectionIntent::Passive);
@@ -796,6 +806,16 @@ void testPersonalization() {
     FCITX_ASSERT(correction.parts[0].encodedPinyin == encoded("bing") &&
                  correction.parts[1].encodedPinyin == encoded("qi") &&
                  correction.parts[2].encodedPinyin == encoded("lin"));
+    c.selectCandidatesToCursor(candidateIndex(c, "冰淇淋", "bing'qi'lin"),
+                              PinyinSelectionIntent::ExplicitDefault, correction,
+                              PinyinSelectionSource::DirectSelection);
+    c.type("ni");
+    const auto idx = candidateIndex(c, "你", "ni");
+    c.selectCandidatesToCursor(idx, PinyinSelectionIntent::ExplicitDefault,
+                               c.candidateFeatureToCursor(idx),
+                               PinyinSelectionSource::DirectSelection);
+    FCITX_ASSERT(c.selected() && c.selectionSnapshots().size() == 2 &&
+                 !c.completedComposition());
 }
 
 // A single known atom with fixed scores; no sc.lm or learned history is needed.
@@ -823,6 +843,141 @@ public:
 private:
     State empty_{};
 };
+
+void testSelectionSourcesAndCompletedComposition() {
+    PinyinIME ime(std::make_unique<PinyinDictionary>(),
+                  std::make_unique<AtomLanguageModel>());
+    for (const auto &[pinyin, word] : std::vector<std::pair<std::string, std::string>>{
+             {"hao", "好"}, {"de", "的"}, {"hao'de", "好的"},
+             {"ni", "你"}, {"na", "纳"}}) {
+        ime.dict()->addWord(PinyinDictionary::SystemDict, pinyin, word);
+    }
+    PinyinContext c(&ime);
+    const auto choose = [&](std::string_view word, PinyinSelectionSource source,
+                            PinyinSelectionIntent intent = PinyinSelectionIntent::ExplicitDefault) {
+        const auto idx = candidateIndex(c, word);
+        c.selectCandidatesToCursor(idx, intent, c.candidateFeatureToCursor(idx), source);
+    };
+    const auto checkWhole = [&](std::string_view input, PinyinInputKind kind) {
+        const auto whole = c.completedComposition();
+        FCITX_ASSERT(whole && c.selected());
+        FCITX_ASSERT(whole->input == input && whole->text == "好的" &&
+                     whole->encodedPinyin == encoded("hao'de") && whole->kind == kind &&
+                     whole->from == 0 && whole->to == c.size() && whole->parts.empty());
+    };
+
+    // Both choices are visible defaults; only their sources express activity.
+    c.type("hd");
+    c.setCursor(1);
+    FCITX_ASSERT(c.candidateFeatureToCursor(0).text == "好");
+    choose("好", PinyinSelectionSource::DirectSelection);
+    c.setCursor(c.size());
+    FCITX_ASSERT(!c.completedComposition());
+    choose("的", PinyinSelectionSource::DefaultAcceptance);
+    checkWhole("hd", PinyinInputKind::Abbreviated);
+    auto snapshots = c.selectionSnapshots();
+    auto retainedWhole = c.completedComposition();
+    FCITX_ASSERT(snapshots.size() == 2 &&
+                 snapshots[0].source == PinyinSelectionSource::DirectSelection &&
+                 snapshots[1].source == PinyinSelectionSource::DefaultAcceptance);
+    c.cancel();
+    FCITX_ASSERT(!c.completedComposition() && c.selectionSnapshots().size() == 1);
+    choose("的", PinyinSelectionSource::Automatic);
+    FCITX_ASSERT(!c.completedComposition());
+    c.cancel();
+    choose("的", PinyinSelectionSource::DirectSelection);
+    checkWhole("hd", PinyinInputKind::Abbreviated);
+    c.setCursor(0);
+    FCITX_ASSERT(c.selectionSnapshots().empty() && !c.completedComposition());
+    c.clear();
+    FCITX_ASSERT(snapshots[0].chosen.text == "好" &&
+                 snapshots[0].shownDefault.text == "好" &&
+                 snapshots[0].chosen.input == "h" &&
+                 snapshots[0].source == PinyinSelectionSource::DirectSelection &&
+                 retainedWhole->text == "好的" && retainedWhole->parts.empty());
+
+    // Weak default followed by a direct choice works, including mixed spelling.
+    c.type("hao'd");
+    choose("好", PinyinSelectionSource::DefaultAcceptance);
+    choose("的", PinyinSelectionSource::DirectSelection);
+    checkWhole("hao'd", PinyinInputKind::Mixed);
+    c.erase(0, 1);
+    FCITX_ASSERT(c.selectionSnapshots().empty() && !c.completedComposition());
+    c.clear();
+
+    // Legacy intent overloads and shownDefault never invent an active source.
+    c.type("hd");
+    auto idx = candidateIndex(c, "好");
+    c.selectCandidatesToCursor(idx, PinyinSelectionIntent::ExplicitDefault,
+                               c.candidateFeatureToCursor(idx));
+    idx = candidateIndex(c, "的");
+    c.selectCandidatesToCursor(idx, PinyinSelectionIntent::ExplicitAlternative,
+                               c.candidateFeatureToCursor(idx));
+    FCITX_ASSERT(c.selected() && !c.completedComposition());
+    for (const auto &s : c.selectionSnapshots()) {
+        FCITX_ASSERT(s.source == PinyinSelectionSource::Automatic);
+    }
+    c.clear();
+    c.type("hd");
+    choose("好", PinyinSelectionSource::DefaultAcceptance);
+    choose("的", PinyinSelectionSource::DefaultAcceptance);
+    FCITX_ASSERT(!c.completedComposition());
+    c.clear();
+    c.type("hd");
+    choose("好", PinyinSelectionSource::Automatic);
+    choose("的", PinyinSelectionSource::DirectSelection);
+    FCITX_ASSERT(!c.completedComposition());
+    c.clear();
+
+    // A single actual selection with two lattice parts is not a composition.
+    c.type("hd");
+    choose("好的", PinyinSelectionSource::DirectSelection);
+    FCITX_ASSERT(c.selected() && c.selectionSnapshots().size() == 1 &&
+                 c.selectionSnapshots()[0].chosen.parts.size() == 2 &&
+                 !c.completedComposition());
+    c.clear();
+
+    // Custom selections preserve sources but require real pronunciation evidence.
+    for (const auto &code : {std::string(), encoded("ni"), std::string("!!")}) {
+        c.type("hd");
+        c.selectCustom(1, "好", code, PinyinSelectionIntent::ExplicitDefault, {},
+                       PinyinSelectionSource::DirectSelection);
+        choose("的", PinyinSelectionSource::DefaultAcceptance);
+        FCITX_ASSERT(c.selected() && !c.completedComposition() &&
+                     c.selectionSnapshots()[0].source == PinyinSelectionSource::DirectSelection);
+        c.clear();
+    }
+    c.type("hd");
+    c.selectCustom(1, "好", encoded("hao"), PinyinSelectionIntent::ExplicitDefault, {},
+                   PinyinSelectionSource::DirectSelection);
+    choose("的", PinyinSelectionSource::DefaultAcceptance);
+    checkWhole("hd", PinyinInputKind::Abbreviated);
+    c.clear();
+    c.type("hd");
+    c.selectCustom(1, "好", encoded("hao"));
+    choose("的", PinyinSelectionSource::DirectSelection);
+    FCITX_ASSERT(c.selectionSnapshots()[0].source == PinyinSelectionSource::Automatic &&
+                 !c.completedComposition());
+    c.clear();
+
+    // Known readings for non-Han text still cannot form a learned Han word.
+    ime.dict()->addWord(PinyinDictionary::SystemDict, "hao", "A");
+    c.type("hd");
+    choose("A", PinyinSelectionSource::DirectSelection);
+    choose("的", PinyinSelectionSource::DefaultAcceptance);
+    FCITX_ASSERT(!c.completedComposition());
+    c.clear();
+
+    for (const size_t length : {16U, 17U}) {
+        c.type(std::string(length, 'n'));
+        for (size_t i = 0; i < length; ++i) {
+            choose("纳", PinyinSelectionSource::DirectSelection);
+        }
+        FCITX_ASSERT(c.selected() && c.completedComposition().has_value() == (length == 16));
+        c.clear();
+    }
+    FCITX_ASSERT(c.selectionSnapshots().empty() && !c.completedComposition());
+}
 
 void testDianyingComposition() {
     // Real candidates with controlled atom boundaries, independent of sc.dict.
@@ -1368,6 +1523,7 @@ int main() {
     testRankingBaseScore();
     testCompleteSingleSyllableRanking();
     testPersonalization();
+    testSelectionSourcesAndCompletedComposition();
     testDianyingComposition();
     testExplicitComposition();
     return 0;
