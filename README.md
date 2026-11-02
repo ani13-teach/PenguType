@@ -24,7 +24,7 @@
 - 唯一开发源码：`C:/Users/jch/fcitx/project`（本目录）；`../deliveries` 放交付物，`../history` 与 `../evidence` 是历史/验证材料，不是开发副本。
 - Android 最低 API 23（Android 6.0），compile/target API 36。ABI 配置支持 armeabi-v7a、arm64-v8a、x86、x86_64；本机常用 arm64，其他 ABI 需各自验证。
 - 正式包名：`org.fcitx.fcitx5.android`；Debug：`org.fcitx.fcitx5.android.debug`。两者不能互相覆盖安装。
-- 当前工作树基础版本：`0.0.10`，`baseVersionCode=21`，arm64 安装版本码 `212`。以后以 [Versions.kt](build-logic/convention/src/main/kotlin/Versions.kt) 为准，不以旧文档或文件名判断版本。
+- 当前工作树基础版本：`0.0.13`，`baseVersionCode=24`，arm64 安装版本码 `242`。以后以 [Versions.kt](build-logic/convention/src/main/kotlin/Versions.kt) 为准，不以旧文档或文件名判断版本。
 - 本地正式版签名与上游签名不同；能否覆盖安装必须核对**包名和证书指纹**。不同签名卸载重装会丢失应用数据，应先备份。
 
 ## 设计记录与维护约定
@@ -114,7 +114,7 @@ Discuss on Telegram: [@fcitx5_android_group](https://t.me/fcitx5_android_group) 
 
 ## 本地版本管理与默认授权
 
-- 当前工作树版本名为 `0.0.10`，统一在 `build-logic/convention/src/main/kotlin/Versions.kt` 中维护 `baseVersionName` 和 `baseVersionCode`；默认 APK 版本名取该值，不再使用 Git 提交号。
+- 当前工作树版本名为 `0.0.13`，统一在 `build-logic/convention/src/main/kotlin/Versions.kt` 中维护 `baseVersionName` 和 `baseVersionCode`；默认 APK 版本名取该值，不再使用 Git 提交号。
 - 每批新的源码改动都必须自行更新版本号，默认递增补丁号（例如 `0.0.1` → `0.0.2`），并同步递增 `baseVersionCode`，保证同一 ABI 的安装版本码持续增加。一次任务涉及多个源码文件时统一升版一次；仅文档修改或无源码变更的重复打包不要求升版。
 - 用户已默认授权每次版本号更新，无需再次征求授权；若用户当次明确指定版本名，以该要求为准，但安装版本码仍须递增。
 - 正式打包沿用最近交付正式版的既有签名，不生成或替换签名密钥，不将签名凭据写入源码或日志。当前签名标识见 `../release-signing/arm64-release-20261007-093350/SIGNING-IDENTITY.txt`。

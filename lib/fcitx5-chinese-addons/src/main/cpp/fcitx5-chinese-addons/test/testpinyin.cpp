@@ -1565,6 +1565,25 @@ void testSelectionSourcesAndAdjacentLearning(Instance *instance) {
         FCITX_ASSERT(score(first) == 2);
         ic->reset();
 
+        // Full spelling increases the frequency of the same abbreviated word.
+        engine->setSubConfig("clearalldict", RawConfig{});
+        for (unsigned count = 1; count <= 4; ++count) {
+            type("de");
+            select("的", "的");
+            type("d");
+            FCITX_ASSERT(score("的") == count);
+            if (count == 4) {
+                FCITX_ASSERT(ic->inputPanel().candidateList()->candidate(0).text().toString() == "的");
+            }
+            ic->reset();
+        }
+        type("d");
+        select("的", "的");
+        type("de");
+        FCITX_ASSERT(score("的") == 5);
+        ic->reset();
+        engine->setSubConfig("clearalldict", RawConfig{});
+
         // Two real abbreviated selections create a word without touching the legacy user dictionary.
         type("hd");
         findAndSelectCandidate(ic, "好");

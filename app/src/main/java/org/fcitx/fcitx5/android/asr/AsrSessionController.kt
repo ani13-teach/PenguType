@@ -51,7 +51,6 @@ class AsrSessionController(
     private var errorResetJob: Job? = null
     private var deadlineJob: Job? = null
     private var audioSenderJob: Job? = null
-    private var currentAudio: RecordedAudio? = null
     @Volatile private var recognitionGeneration = 0L
     private var selectedProvider = AsrSettings.Provider.MiMo
     private var streamClient: TencentRealtimeAsrClient? = null
@@ -234,22 +233,17 @@ class AsrSessionController(
         val recorderToken = recorder.sessionToken
         updateState(State.Recognizing)
         if (generation != recognitionGeneration) return
-        // Keep the IO result visible to completion even when cancellation prevents withContext
-        // from delivering its return value, so a just-created WAV never leaks.
-        var savedAudio: RecordedAudio? = null
+        val requestStartedAt = SystemClock.elapsedRealtime()
         val job = scope.launch {
             if (generation != recognitionGeneration) return@launch
             try {
-                withContext(Dispatchers.IO) { savedAudio = recorder.stop(recorderToken) }
+                val audio = withContext(Dispatchers.IO) { recorder.stop(recorderToken) }
                 if (generation != recognitionGeneration) return@launch
                 AsrForegroundService.stop(context)
-                val audio = savedAudio
                 if (audio == null || audio.durationMs < minimumDurationMs) {
                     fail("Recording is too short")
                     return@launch
                 }
-                currentAudio = audio
-                val requestStartedAt = SystemClock.elapsedRealtime()
                 val text = client.recognize(audio, provider)
                 if (generation != recognitionGeneration) return@launch
                 onResult(text, audio.durationMs, SystemClock.elapsedRealtime() - requestStartedAt)
@@ -262,8 +256,6 @@ class AsrSessionController(
         }
         recognitionJob = job
         job.invokeOnCompletion {
-            savedAudio?.delete()
-            if (currentAudio === savedAudio) currentAudio = null
             if (recognitionJob === job) recognitionJob = null
         }
     }
@@ -318,8 +310,6 @@ class AsrSessionController(
         audioSenderJob = null
         recognitionJob?.cancel()
         recognitionJob = null
-        currentAudio?.delete()
-        currentAudio = null
         val realtime = streamClient
         streamClient = null
         if (realtime != null) {

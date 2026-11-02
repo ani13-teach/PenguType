@@ -19,8 +19,11 @@ ctest --test-dir build-host -C Debug --output-on-failure
   take first place ahead of an older high-count preference. Recent support
   expires after eight effective selections in the same group.
 - Long-term counts saturate at 15; targets are 8/5/3/1 at counts 1/2/3/4.
-- Normal full, abbreviated and mixed spellings share only weak pronunciation
-  support. Correction, unknown readings and different schemes do not share.
+- Normal full, abbreviated and mixed spellings aggregate cumulative active
+  counts for the same text, verified reading and scheme, capped at 15. Recent
+  streaks remain exact-spelling-specific; default acceptance stays weak.
+  Correction, unknown readings and different schemes do not share. Shared
+  frequency preserves ranking, fixed slots, undo, forget, clear and reload.
 - Complete same-composition evidence learns a phrase immediately. Adjacent
   commit evidence needs three occurrences before creating a phrase.
 - Bounded replacement protects manual pins; undo replays replacement, weak

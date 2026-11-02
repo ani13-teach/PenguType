@@ -55,7 +55,7 @@ project/
   → FcitxInputMethodService（编辑器归属）
   → AsrSessionController（连接/录音/识别/收尾/取消）
   → AudioRecorder（麦克风 PCM16）
-      ├─ HTTP：临时 WAV → AsrClient → 整段结果 → 原编辑器 + 历史
+      ├─ HTTP：内存 PCM → MP3 / WAV 回退 → AsrClient → 整段结果 → 原编辑器 + 历史
       └─ 实时：PCM 分帧 → TencentRealtimeAsrClient
                → 临时草稿 / 稳定句 → 原编辑器 + 历史
 ```
@@ -64,8 +64,12 @@ project/
 |---|---|
 | `asr/AsrSettings.kt` | 供应商、固定模型/端点、凭据加密、HTTP 超时重试配置 |
 | `asr/AudioRecorder.kt` | 16 kHz、单声道 PCM16；最长 60 秒；尽力使用 AEC/NS |
-| `asr/AsrSessionController.kt` | 会话状态、停止/取消、连接及收尾时限、临时录音清理 |
-| `asr/AsrClient.kt` | MiMo/混元 HTTP 请求与错误/重试策略 |
+| `asr/AsrSessionController.kt` | 会话状态、停止/取消、连接及收尾时限、编辑器归属 |
+| `asr/RecordedAudio.kt` | 内存 PCM、上传格式、WAV 封装 |
+| `asr/Mp3AudioEncoder.kt` | 16 kHz 单声道、32 kbps MP3 编码；本地失败或体积不减时回退 WAV |
+| `asr/AsrHttpProtocol.kt` | 两家 HTTP 请求格式、响应解析；不可变请求体供重试复用 |
+| `asr/AsrAttemptTiming.kt` | 单调时钟统计 DNS、连接、TLS、上传、等待与读取；保留未完成阶段 |
+| `asr/AsrClient.kt` | 后台编码/请求构建、HTTP 调用、取消与重试策略 |
 | `asr/TencentRealtimeProtocol.kt` | WebSocket 参数、HMAC-SHA1 签名、结果协议 |
 | `asr/TencentRealtimeAsrClient.kt` | 流式连接、分帧、结束与事件处理 |
 | `asr/AsrHistoryRepository.kt` | 文字历史持久化，最多 2000 条 |
@@ -73,10 +77,12 @@ project/
 
 ### 协议与状态约束
 
-- MiMo：`https://api.xiaomimimo.com/v1/chat/completions`，`api-key`；聊天消息包含 WAV Base64 data URI。
-- 混元：`https://tokenhub.tencentmaas.com/v1/wand/asrproxy/sync_transcribe`，Bearer；JSON 携带音频数据与 `voice_encode_format=wav`。
+- MiMo：`https://api.xiaomimimo.com/v1/chat/completions`，`api-key`；聊天消息包含 MP3 的 `audio/mpeg` Base64 data URI；WAV 回退使用 `audio/wav`。
+- 混元：`https://tokenhub.tencentmaas.com/v1/wand/asrproxy/sync_transcribe`，Bearer；JSON 携带音频 Base64，`voice_encode_format` 与实际 `mp3` / `wav` 编码一致。
 - 腾讯实时：`wss://asr.cloud.tencent.com/asr/v2/{AppId}`；按参数签名，服务就绪后才开始录音，6400 字节/约 200ms PCM 帧；结束发送 `{"type":"end"}`，等待服务最终结果。
-- HTTP 重试固定该次请求的供应商与凭据，受总时限约束；实时没有自动重连/切模型，不套 HTTP 重试策略。
+- HTTP 音频仅在内存处理，不写临时文件；编码、Base64、JSON 构建与解析均在 IO 调度器。每次识别构建一次可重放请求，重试保持供应商、凭据和请求体不变；总时限包含编码、构建、网络和重试等待。底层连接自动重试关闭，由用户设置的应用层重试控制次数。
+- 日志记录停录、编码、请求构建、解析及网络阶段的观测值，不记录音频、凭据或服务端响应正文，不把写出速率当作实测链路带宽。TLS 是连接耗时的子项，不与连接时间重复相加。识别历史耗时从结束录音开始计算，包含停录收尾。
+- 实时没有自动重连/切模型，不套 HTTP 重试策略。
 - 实时草稿与稳定句分别处理，稳定句去重；取消不回滚已提交句子。
 - 麦克风不等于系统音频采集。回声/降噪效果取决于设备；不改变播放音量、通信模式或系统输入路由。
 
@@ -98,7 +104,7 @@ project/
 原生主目录：
 `lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons/im/pinyin/`。
 
-- `personalization.h/.cpp`：有界的 `PreferenceStore`、主动/默认弱信号、快速响应、拼写弱共享、组合支持、有界淘汰、保护槽位重排、事件撤销和 v3 序列化校验。
+- `personalization.h/.cpp`：有界的 `PreferenceStore`、主动/默认弱信号、快速响应、拼写频率共享、组合支持、有界淘汰、保护槽位重排、事件撤销和 v3 序列化校验。
 - `pinyin.cpp` 与候选相关文件：在最终候选列表中应用偏好，区分实际显示默认与显式改选，完成非敏感提交后学习。
 - `lib/libime/src/main/cpp/libime/src/libime/pinyin/`：候选特征、`PinyinSelectionSource` 来源、拥有型真实选择快照 `selectionSnapshots()`，以及校验连续分选和读音的 `completedComposition()`。
 - Android `input/PersonalizationContextSnapshot.kt` 与 `FcitxInputMethodService.kt`：读取有限、可靠左侧文本，通过现有 JNI/frontend 接口更新上下文。
@@ -106,7 +112,7 @@ project/
 设计边界：
 
 1. 手动固定/明确 pin 优先；解码器原始顺序、native candidateIndex 和模板 soft 锚点不加学习分。symbol/Lua 展开后、刷新真实默认项前，在最终可见列表分配保护槽位；高等级先分配，同级按明确选择序号和稳定身份。资源不足时保留高优先项与剩余原相对顺序。
-2. 精确身份含规范化输入、文字、读音、方案和类别。主动点选/数字键含首项计强信号，默认接受计弱信号，自动选择不学；主动一次短期前 3，同组连续两次竞争第一，近期按同组 8 次有效选择过期。长期 1/2/3/4 次目标前 8/5/3/1，上限 15。正常拼写同词同读音只提供较弱公共加成，不跨纠错或方案复制次数。容量满时有界替换未固定的弱旧记录。
+2. 精确身份含规范化输入、文字、读音、方案和类别。主动点选/数字键含首项计强信号，默认接受计弱信号，自动选择不学；主动一次短期前 3，同组连续两次竞争第一，近期按同组 8 次有效选择过期。长期 1/2/3/4 次目标前 8/5/3/1，上限 15。正常拼写同词同读音汇总累计主动次数（上限 15），不复制原始学习记录；近期连续选择按各自精确输入计算，默认接受保持弱信号，不跨纠错或方案共享。容量满时有界替换未固定的弱旧记录。
 3. 左侧文本最多 128 码点，回声预测使用同一窗口规则；密码/敏感字段、旧字段、不可靠坐标、选择区间和 HTTP/实时语音隔离时上下文失效。同次完整可靠分选立即形成整词；跨次仅连接两段已证明相邻的真实提交，同一组合第 3 次后产生整词，缺少回声或读音不拼接。派生词使用独立词典槽，由偏好数据重建并随撤销、遗忘、淘汰同步。
 4. 周围文本更新不能任意触发候选 UI 重排；新输入/组合边界使用可靠快照，旧异步请求由代次/修订信息过滤。
 5. `pinyin/user.preferences` 写 v3、读 v1/v2/v3，保存计数、弱支持、近期、组合和 pins；坏流事务性拒绝并保护原件。v1 不推算次数，v2 保留已有计数；首次覆盖前原子备份对应 `.v1.bak`/`.v2.bak`，失败保持原文件和 dirty。safeSave 成功才标记 clean；不改旧 `user.history` 格式，不把裸周围文本落盘。
@@ -128,6 +134,9 @@ project/
 | 范围 | 已有测试入口 |
 |---|---|
 | HTTP 时限 | `app/src/test/.../asr/AsrTimeoutContractTest.kt` |
+| 音频压缩、独立解码、WAV 回退和取消 | `AsrAudioEncoderTest` |
+| HTTP 格式、请求重放与响应解析 | `AsrHttpProtocolTest` |
+| 分阶段计时、连接复用与未完成阶段 | `AsrAttemptTimingTest` |
 | 实时协议、签名、分帧、文字 | `TencentRealtimeProtocolTest`、`TencentRealtimeSignatureTest`、`PcmFrameAssemblerTest`、`RealtimeTranscriptTest` |
 | 语音编辑器草稿 | `input/SpeechDraftSessionTest.kt` |
 | 热词资产和合并 | `InternetHotwordTemplateTest`、`CustomPhraseDefaultsMergerTest` |
@@ -149,4 +158,4 @@ project/
 
 仍需根据具体任务验证：供应商服务权限和额度、各编辑器预编辑兼容性、取消/换字段竞态、设备回声消除、其他 ABI、升级数据保留、实际 APK 签名和源码对应关系。
 
-已知隐私边界包括明文识别历史、系统备份规则及 HTTP 错误响应日志；不能对外作“完全离线”“所有敏感字段禁用语音”或“数据绝不备份”的承诺。详见 [隐私说明](usage-and-privacy.md)。
+已知隐私边界包括明文识别历史与系统备份规则；不能对外作“完全离线”“所有敏感字段禁用语音”或“数据绝不备份”的承诺。详见 [隐私说明](usage-and-privacy.md)。

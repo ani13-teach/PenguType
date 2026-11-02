@@ -79,7 +79,7 @@ void isolation() {
         if (field == 3) { other.scheme = "other"; }
         if (field == 4) { other.encodedPinyin = "different"; }
         if (field == 5) { other.encodedPinyin.clear(); }
-        CHECK(s.rank(other).count == 0);
+        CHECK(s.rank(other).count == (field < 2 ? 1U : 0U));
         CHECK(s.rank(other).target == (field < 2 ? 8U : 0U));
     }
     auto english = query("hello", "hello"); english.encodedPinyin.clear();
@@ -94,6 +94,64 @@ void isolation() {
     auto bytes = dump(context); CHECK(bytes.find("hash:01") == std::string::npos);
     CHECK(context.rank(a).count == 2);
     s.forget(a); CHECK(s.rank(a).count == 0 && s.rank(a).target == 0);
+}
+
+void sharedSpellingFrequency() {
+    PreferenceStore s;
+    auto full = query("的", "de");
+    full.encodedPinyin = std::string("\x05\x06", 2);
+    auto abbreviated = full;
+    abbreviated.input = "d";
+    abbreviated.kind = InputKind::Abbreviated;
+    auto mixed = full;
+    mixed.kind = InputKind::Mixed;
+    const unsigned targets[] = {0, 8, 5, 3, 1};
+    std::vector<LearningId> ids;
+    for (unsigned count = 1; count <= 4; ++count) {
+        ids.push_back(learn(s, full));
+        CHECK(s.rank(full).count == count);
+        CHECK(s.rank(abbreviated).count == count);
+        CHECK(s.rank(abbreviated).target == targets[count]);
+        CHECK(s.rank(abbreviated).priority == 2);
+        CHECK(s.rank(mixed).count == count);
+    }
+    // Shared frequency moves the real abbreviated candidate, but cannot
+    // displace a recent explicit choice or a fixed slot.
+    std::vector<RankCandidate> items;
+    for (int i = 0; i < 12; ++i) {
+        auto q = abbreviated; q.text = std::to_string(i);
+        items.push_back({q, false, 0});
+    }
+    items[11].query = abbreviated;
+    CHECK(rankCandidates(items, s).front() == 11);
+    learn(s, items[10].query);
+    CHECK(rankCandidates(items, s).front() == 10);
+    items[0].fixed = true;
+    CHECK(rankCandidates(items, s).front() == 0);
+    PreferenceStore loaded; std::istringstream in(dump(s));
+    CHECK(loaded.load(in));
+    CHECK(loaded.rank(abbreviated).count == 4);
+    CHECK(rankCandidates(items, loaded) == rankCandidates(items, s));
+    CHECK(s.undo(ids.back()));
+    CHECK(s.rank(abbreviated).count == 3 && s.rank(abbreviated).target == 3);
+    learn(s, abbreviated);
+    CHECK(s.rank(full).count == 4 && s.rank(mixed).count == 4);
+    s.forget(full);
+    CHECK(s.rank(abbreviated).count == 1 && s.rank(full).count == 1);
+    s.forget(abbreviated);
+    CHECK(s.rank(full).count == 0 && s.rank(abbreviated).target == 0);
+    s.clearLearned();
+    CHECK(s.rank(mixed).count == 0);
+    PreferenceStore weak;
+    for (int i = 0; i < 8; ++i) {
+        CHECK(weak.observe({{full, Intent::Default}}) != 0);
+    }
+    CHECK(weak.rank(abbreviated).count == 0 && weak.rank(abbreviated).priority == 1);
+    PreferenceStore saturated;
+    for (int i = 0; i < 10; ++i) {
+        learn(saturated, full); learn(saturated, abbreviated); learn(saturated, mixed);
+    }
+    CHECK(saturated.rank(full).count == 15 && saturated.rank(abbreviated).count == 15);
 }
 
 void ranking() {
@@ -635,7 +693,7 @@ void spellingOrder() {
 }
 }
 int main() {
-    countsAndCompetition(); isolation(); ranking(); strongPreferencesFillHoles(); persistenceAndUndo();
+    countsAndCompetition(); isolation(); sharedSpellingFrequency(); ranking(); strongPreferencesFillHoles(); persistenceAndUndo();
     competitionValidation(); legacyCapacity(); invalidFieldsAndStreams(); spellingOrder();
     compositionsAndClearing(); boundedCompositionsContextsAndPins(); versionsAndV3Rejection();
     std::cout << checks << " checks passed\n";

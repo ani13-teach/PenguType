@@ -17,7 +17,6 @@ import android.media.audiofx.NoiseSuppressor
 import androidx.core.content.ContextCompat
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
-import java.io.File
 import kotlin.concurrent.thread
 
 /**
@@ -261,21 +260,14 @@ class AudioRecorder(private val context: Context) {
         }
     }
 
-    /** Stops capture and returns a complete WAV file, or null when no audio was received. */
+    /** Stops capture and transfers owned PCM samples without a temporary file. */
     fun stop(expectedSession: Any? = sessionToken): RecordedAudio? {
+        val startedAt = System.nanoTime()
         val active = finishSession(streaming = false, expectedSession) ?: return null
-        val pcm = active.output!!.toByteArray().let { it.copyOf(it.size - it.size % 2) }
+        val pcm = active.output!!.toByteArray().let { if (it.size % 2 == 0) it else it.copyOf(it.size - 1) }
         active.output.reset()
         if (pcm.isEmpty()) return null
-        val wav = WavEncoder.encodePcm16Mono(pcm, sampleRate)
-        val file = File.createTempFile("mimo_asr_", ".wav", context.cacheDir)
-        return try {
-            file.writeBytes(wav)
-            RecordedAudio(file, durationMs(active))
-        } catch (error: Exception) {
-            file.delete()
-            throw error
-        }
+        return RecordedAudio(pcm, durationMs(active), (System.nanoTime() - startedAt) / 1_000_000)
     }
 
     /**
@@ -352,42 +344,4 @@ class AudioRecorder(private val context: Context) {
     }
 
     fun cancel() = discard()
-}
-
-data class RecordedAudio(val file: File, val durationMs: Long) {
-    fun delete() {
-        file.delete()
-    }
-}
-
-object WavEncoder {
-    fun encodePcm16Mono(pcm: ByteArray, sampleRate: Int): ByteArray {
-        val totalSize = 44 + pcm.size
-        return ByteArray(totalSize).also { output ->
-            fun putAscii(offset: Int, value: String) = value.encodeToByteArray().copyInto(output, offset)
-            fun putInt(offset: Int, value: Int) {
-                output[offset] = value.toByte()
-                output[offset + 1] = (value shr 8).toByte()
-                output[offset + 2] = (value shr 16).toByte()
-                output[offset + 3] = (value shr 24).toByte()
-            }
-            fun putShort(offset: Int, value: Int) {
-                output[offset] = value.toByte()
-                output[offset + 1] = (value shr 8).toByte()
-            }
-            putAscii(0, "RIFF")
-            putInt(4, totalSize - 8)
-            putAscii(8, "WAVEfmt ")
-            putInt(16, 16)
-            putShort(20, 1)
-            putShort(22, 1)
-            putInt(24, sampleRate)
-            putInt(28, sampleRate * 2)
-            putShort(32, 2)
-            putShort(34, 16)
-            putAscii(36, "data")
-            putInt(40, pcm.size)
-            pcm.copyInto(output, 44)
-        }
-    }
 }

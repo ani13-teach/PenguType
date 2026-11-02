@@ -50,7 +50,8 @@ std::vector<size_t> rankCandidates(const std::vector<RankCandidate> &,
                                  const class PreferenceStore &);
 
 // Standard C++17 only. Call from one engine thread. Manual pin ordering
-// belongs to the caller; shared pronunciation evidence is always weak.
+// belongs to the caller. Verified normal spellings share cumulative counts;
+// recent-choice streaks remain specific to the exact spelling.
 class PreferenceStore {
 public:
     PreferenceStore();

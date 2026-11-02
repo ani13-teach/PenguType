@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.asr
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,12 +42,10 @@ class AsrTimeoutContractTest {
             "The HTTP call must use the passed attempt deadline",
             source.contains("call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)")
         )
-        for (provider in listOf("MiMo", "Hunyuan")) {
-            assertTrue(
-                "$provider must receive the same attempt limit",
-                source.contains("recognize$provider(encodedAudio, apiKey, attemptTimeoutMs, attempt)")
-            )
-        }
+        assertTrue(
+            "Both providers must use the prepared request and the same attempt limit",
+            source.contains("post(provider, request, attemptTimeoutMs, attempt)")
+        )
     }
 
     @Test
@@ -54,7 +53,7 @@ class AsrTimeoutContractTest {
         val source = readClientSource()
         assertTrue(
             "The overall budget must still cap encoding, requests and retries",
-            source.contains("return withTimeoutOrNull(totalTimeoutMs)")
+            source.contains("withTimeoutOrNull(totalTimeoutMs)")
         )
         assertTrue(
             "Ending the overall budget must cancel the active network operation",
@@ -62,8 +61,39 @@ class AsrTimeoutContractTest {
         )
     }
 
-    private fun readClientSource(): String {
-        val relative = "org/fcitx/fcitx5/android/asr/AsrClient.kt"
+    @Test
+    fun requestPreparationAndParsingStayOnTheIoDispatcher() {
+        val source = readClientSource()
+        assertTrue(source.contains("): String = withContext(Dispatchers.IO) {"))
+        assertTrue(source.contains("AsrHttpProtocol.request(provider, apiKey, base64, encoded.format)"))
+        assertTrue(source.contains("AsrHttpProtocol.text(provider, response)"))
+        assertTrue(source.contains("coroutineContext.ensureActive()"))
+    }
+
+    @Test
+    fun retriesReuseThePreparedBodyAndDoNotHideExtraConnectionRetries() {
+        val source = readClientSource()
+        val prepare = source.indexOf("AsrHttpProtocol.request(")
+        val retry = source.indexOf("recognizeWithRetries(provider, request,")
+        assertTrue(prepare >= 0 && retry > prepare)
+        assertEquals(1, Regex("AsrHttpProtocol\\.request\\(").findAll(source).count())
+        assertTrue(source.contains(".retryOnConnectionFailure(false)"))
+    }
+
+    @Test
+    fun recordingHasNoTemporaryFileRoundTrip() {
+        val client = readClientSource()
+        val recorder = readSource("AudioRecorder.kt")
+        for (operation in listOf("createTempFile", "writeBytes(", "readBytes(")) {
+            assertFalse("Unexpected disk operation: $operation", client.contains(operation) || recorder.contains(operation))
+        }
+        assertTrue(recorder.contains("return RecordedAudio(pcm, durationMs(active),"))
+    }
+
+    private fun readClientSource(): String = readSource("AsrClient.kt")
+
+    private fun readSource(fileName: String): String {
+        val relative = "org/fcitx/fcitx5/android/asr/$fileName"
         val start = Path.of(System.getProperty("user.dir") ?: ".").toAbsolutePath().normalize()
         val source = generateSequence(start) { it.parent }
             .flatMap { directory ->

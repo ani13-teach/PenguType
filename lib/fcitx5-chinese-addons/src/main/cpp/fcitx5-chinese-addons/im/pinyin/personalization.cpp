@@ -41,6 +41,10 @@ struct Record {
     uint64_t normalSequence = 0;
 };
 struct ContextRecord { unsigned support = 0, recent = 0; };
+struct SharedFrequency {
+    unsigned count = 0;
+    uint64_t sequence = 0;
+};
 struct Competition { Key last; unsigned streak = 0; };
 struct Composition { unsigned support = 0; bool learned = false; uint64_t sequence = 0; };
 struct State {
@@ -49,6 +53,7 @@ struct State {
     std::map<Key, Record> records;
     std::map<ContextKey, ContextRecord> contexts;
     std::map<SharedKey, unsigned> shared;
+    std::map<SharedKey, SharedFrequency> frequencies;
     std::map<Key, Composition> compositions;
 };
 Group groupOf(const Key &k) { return {std::get<0>(k), std::get<3>(k), std::get<4>(k)}; }
@@ -88,10 +93,14 @@ bool pinned(const std::set<Pin> &pins, const Key &k) {
 }
 void rebuildShared(State &s) {
     s.shared.clear();
+    s.frequencies.clear();
     for (const auto &[k, r] : s.records) {
         if (shareable(k)) {
             auto &units = s.shared[sharedOf(k)];
             units = std::min(64U, units + r.units + r.derived * 8);
+            auto &frequency = s.frequencies[sharedOf(k)];
+            frequency.count = std::min(15U, frequency.count + totalCount(r));
+            if (totalCount(r)) { frequency.sequence = std::max(frequency.sequence, r.sequence); }
         }
     }
 }
@@ -446,16 +455,25 @@ Rank PreferenceStore::rank(const Query &q) const {
     const auto &s = impl_->state;
     Rank result;
     auto it = s.records.find(key);
+    auto frequency = shareable(key) ? s.frequencies.find(sharedOf(key)) : s.frequencies.end();
+    // Aggregate real counts without copying observations into other spellings.
+    // Exact spelling keeps its own recent-choice streak and expiration.
+    if (frequency != s.frequencies.end()) {
+        result.count = frequency->second.count;
+        result.sequence = frequency->second.sequence;
+    } else if (it != s.records.end()) {
+        result.count = totalCount(it->second);
+    }
+    result.target = result.count >= 4 ? 1 : result.count == 3 ? 3 :
+                    result.count == 2 ? 5 : result.count == 1 ? 8 : 0;
+    if (result.target) { result.priority = 2; }
     if (it != s.records.end()) {
         const auto &r = it->second;
-        result.count = totalCount(r);
-        result.sequence = r.sequence;
-        result.target = result.count >= 4 ? 1 : result.count == 3 ? 3 :
-                        result.count == 2 ? 5 : result.count == 1 ? 8 : 0;
-        if (result.target) { result.priority = 2; }
+        result.sequence = std::max(result.sequence, r.sequence);
         if (r.shortRank && r.age < 8) {
             result.target = result.target ? std::min(result.target, r.shortRank) : r.shortRank;
             result.priority = r.shortRank == 1 ? 4U : 3U;
+            result.sequence = r.sequence;
         }
         if (!result.target && r.units >= 8) {
             result.target = r.units >= 16 ? 8U : 10U;

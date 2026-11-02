@@ -91,7 +91,7 @@ FCITX_USE_PREBUILT_APK=1 BUILD_ABI=arm64-v8a \
 | 语音协议与编辑器 | 协议/分帧/草稿/历史测试；实际供应商识别及多个编辑器验证 |
 | 正式交付 | Release 构建、签名/包名/版本/ABI/SHA-256 核对，记录未验证项 |
 
-独立 C++17 偏好测试见 [PreferenceStore 测试说明](../lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons/test/personalization/README.md)。主机测试使用 C++17 且警告视为错误，覆盖主动/默认弱信号、快速响应、拼写弱共享、固定槽位碰撞、有界淘汰、组合阈值、撤销、v1/v2/v3 与重载排名。真实可见候选闭环在 `test/testpinyin.cpp`，选择快照与 cancel 在 libime 的 `test/testpinyincontext.cpp`。
+独立 C++17 偏好测试见 [PreferenceStore 测试说明](../lib/fcitx5-chinese-addons/src/main/cpp/fcitx5-chinese-addons/test/personalization/README.md)。主机测试使用 C++17 且警告视为错误，覆盖主动/默认弱信号、快速响应、拼写频率共享、固定槽位碰撞、有界淘汰、组合阈值、撤销、v1/v2/v3 与重载排名。真实可见候选闭环在 `test/testpinyin.cpp`，选择快照与 cancel 在 libime 的 `test/testpinyincontext.cpp`。
 
 设备测试在专用测试设备/模拟器上执行，不清空用户正式应用数据；Instrumentation 本身可能操作测试应用状态。
 
@@ -108,7 +108,7 @@ FCITX_USE_PREBUILT_APK=1 BUILD_ABI=arm64-v8a \
 
 - 每批功能源码改动在 `Versions.kt` 统一递增 `baseVersionName` 和 `baseVersionCode`，一次任务升版一次；仅文档修改或重复打包不升版。
 - APK 默认版本名取 `baseVersionName`，不取 Git 短哈希。`BUILD_VERSION_NAME` / `buildVersionName` 可覆盖，日常发布不要随意覆盖既定版本。
-- 安装版本码 = `baseVersionCode * 10 + ABI ID`：armeabi-v7a=1、arm64-v8a=2、x86=3、x86_64=4。当前版本 `0.0.11`、基础码 22 的 arm64 为 222。
+- 安装版本码 = `baseVersionCode * 10 + ABI ID`：armeabi-v7a=1、arm64-v8a=2、x86=3、x86_64=4。当前版本 `0.0.13`、基础码 24 的 arm64 为 242。
 - Git 提交和工作树状态另行记录；含未提交改动的构建不等于该提交的干净源码产物。
 
 ## 5. 正式签名与构建
